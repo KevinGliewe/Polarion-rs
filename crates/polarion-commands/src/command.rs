@@ -3,6 +3,7 @@
 
 use std::future::Future;
 use std::pin::Pin;
+use std::sync::LazyLock;
 
 use polarion::Polarion;
 use schemars::JsonSchema;
@@ -13,6 +14,7 @@ use serde_json::{Map, Value};
 
 use crate::error::{CommandError, Result};
 use crate::files::LocalFiles;
+use crate::renderers::RendererSettings;
 use crate::syntaxes::MarkdownSettings;
 use crate::{AnyCommand, AnyOutput, View};
 
@@ -59,9 +61,12 @@ pub(crate) fn boxed<'a, C: Run + 'a>(
 /// The settings of a context without custom grammars.
 static BUILT_IN_GRAMMARS: MarkdownSettings = MarkdownSettings::none();
 
+/// The renderers of a context without diagram languages besides mermaid.
+static NO_RENDERERS: LazyLock<RendererSettings> = LazyLock::new(RendererSettings::none);
+
 /// What commands run against: the client, the default project for short references, the
-/// local files commands may read and write, and the grammars Markdown writes highlight code
-/// with.
+/// local files commands may read and write, the grammars Markdown writes highlight code with,
+/// and the diagram languages besides mermaid with their renderers.
 #[derive(Clone, Copy)]
 pub struct Context<'a> {
     pub polarion: &'a Polarion,
@@ -72,6 +77,9 @@ pub struct Context<'a> {
     /// The grammars of the Markdown writes: the built-in ones unless [`Context::with_markdown`]
     /// says otherwise.
     pub markdown: &'a MarkdownSettings,
+    /// The diagram languages of the Markdown reads and writes and their renderers: none unless
+    /// [`Context::with_renderers`] says otherwise.
+    pub renderers: &'a RendererSettings,
 }
 
 impl std::fmt::Debug for Context<'_> {
@@ -80,6 +88,7 @@ impl std::fmt::Debug for Context<'_> {
             .field("default_project", &self.default_project)
             .field("files", &self.files)
             .field("markdown", &self.markdown.paths())
+            .field("renderers", &self.renderers.languages())
             .finish_non_exhaustive()
     }
 }
@@ -91,6 +100,7 @@ impl<'a> Context<'a> {
             default_project,
             files: LocalFiles::Refused,
             markdown: &BUILT_IN_GRAMMARS,
+            renderers: &NO_RENDERERS,
         }
     }
 
@@ -102,6 +112,11 @@ impl<'a> Context<'a> {
     /// The context with these grammars for the Markdown writes (loaded on their first use).
     pub fn with_markdown(self, markdown: &'a MarkdownSettings) -> Self {
         Self { markdown, ..self }
+    }
+
+    /// The context with these diagram languages and renderers for the Markdown reads and writes.
+    pub fn with_renderers(self, renderers: &'a RendererSettings) -> Self {
+        Self { renderers, ..self }
     }
 
     /// `given`, or the default project.

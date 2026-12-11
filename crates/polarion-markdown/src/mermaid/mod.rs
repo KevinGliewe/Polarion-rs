@@ -4,19 +4,20 @@
 //! [`PROFILE`]), so an unchanged diagram maps to the same attachment and is neither rendered nor
 //! uploaded again. The SVG carries the source in its `<metadata>` ([`embed_source`]), which is how
 //! the conversion back to Markdown restores the ```` ```mermaid ```` block ([`source_of`]).
+//!
+//! The diagrams of other languages, rendered by external programs, are [`crate::diagram`]'s; its
+//! functions cover mermaid's too.
 
 mod ink;
 mod render;
-mod svg;
 
-use std::collections::BTreeSet;
 use std::fmt::Write as _;
 
-use comrak::Arena;
 use sha2::{Digest, Sha256};
 
+use crate::diagram::{self, DiagramKinds};
+
 pub use ink::decode_mermaid_ink;
-pub use svg::{embed_source, source_of};
 
 /// Prefix of every hashed source. Change it only when the default theme or the embedding format
 /// changes: every diagram then gets a new file name and is rendered again. The renderer version is
@@ -52,22 +53,17 @@ pub fn diagram(source: &str) -> Diagram {
 /// The ```` ```mermaid ```` blocks of a Markdown document that
 /// [`to_html_with_diagrams`](crate::to_html_with_diagrams) writes as images when their attachments
 /// are known: in document order, each diagram once. Empty blocks are skipped, and so are blocks
-/// nested so deep that the conversion writes them as text.
+/// nested so deep that the conversion writes them as text. [`diagram::diagrams`] with kinds
+/// finds the blocks of their languages, too.
 pub fn diagrams(markdown: &str) -> Vec<Diagram> {
-    let arena = Arena::new();
-    let root = crate::parse::parse(&arena, markdown);
-    let mut seen = BTreeSet::new();
-    crate::emit::reached_diagrams(root)
+    diagram::diagrams(markdown, &DiagramKinds::new())
         .into_iter()
-        .filter(|d| !d.source.is_empty() && seen.insert(d.hash.clone()))
+        .map(|d| Diagram {
+            source: d.source,
+            hash: d.hash,
+            file_name: d.file_name,
+        })
         .collect()
-}
-
-/// Whether a code block info string names mermaid (its first word, ignoring case).
-pub(crate) fn is_mermaid_info(info: &str) -> bool {
-    info.split_whitespace()
-        .next()
-        .is_some_and(|lang| lang.eq_ignore_ascii_case("mermaid"))
 }
 
 /// Line endings to `\n`, characters XML does not allow replaced (the form feed by a space, the
@@ -121,6 +117,27 @@ pub fn is_diagram_file(name: &str) -> bool {
     name.strip_prefix("mermaid-")
         .and_then(|rest| rest.strip_suffix(".svg"))
         .is_some_and(|h| h.len() == 16 && h.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')))
+}
+
+/// The SVG with `source` embedded in a `<metadata>` element right after the root start tag (a
+/// self-closing root `<svg …/>` becomes `<svg …>…</svg>`):
+/// `<metadata><mermaid xmlns="urn:polarion-rs:mermaid" version="1">SOURCE</mermaid></metadata>`.
+///
+/// The source is escaped (`&`, `<`, `>`, and a carriage return as `&#13;`); characters XML 1.0 does
+/// not allow (C0 controls other than tab and line breaks, U+FFFE, U+FFFF) become U+FFFD, so only a
+/// source without them comes back unchanged from [`source_of`]. An input without a complete root
+/// start tag is returned unchanged.
+pub fn embed_source(svg: &str, source: &str) -> String {
+    diagram::embed_mermaid(svg, source)
+}
+
+/// The source embedded by [`embed_source`], if the SVG has one: the content of the first
+/// `<mermaid xmlns="urn:polarion-rs:mermaid" version="1">` element, unescaped (`&lt;` `&gt;`
+/// `&amp;` `&quot;` `&apos;` `&#N;` `&#xN;`, CDATA sections). Found by string search, so it also
+/// works when the rest of the SVG is not well-formed XML. [`diagram::source_of`] reads the
+/// element of other languages, too.
+pub fn source_of(svg: &str) -> Option<String> {
+    diagram::mermaid_source_of(svg)
 }
 
 /// Why a diagram could not be rendered.

@@ -10,9 +10,10 @@ flowchart TB
     caller["callers: polarion-commands, your code"]
     subgraph handles["area handles, one file each"]
         h["items.rs WorkItems · documents.rs Documents · schema.rs Schema<br/>tests_mgmt.rs TestRuns · plans.rs Plans · wiki.rs Wiki<br/>baselines.rs · revisions.rs · activities.rs · folders.rs<br/>projects.rs Projects, Users · security.rs · builds.rs"]
-        mdrs["markdown.rs (feature markdown)<br/>more WorkItems methods: descriptions as Markdown"]
+        mdrs["markdown.rs (feature markdown)<br/>more WorkItems methods: descriptions as Markdown;<br/>DiagramRenderer, Renderers, RenderLimits, finish"]
     end
-    mdcrate["polarion_markdown<br/>conversions, mermaid"]
+    mdcrate["polarion_markdown<br/>conversions, mermaid, diagram"]
+    renderer["a DiagramRenderer of the caller<br/>(polarion-commands: ProcessRenderer)"]
     client["client.rs<br/>Polarion, PolarionBuilder,<br/>check_write and the target guards, session and transactions"]
     restricted["restricted.rs<br/>restricted mode: the SOAP write filter"]
     atomic["atomic.rs<br/>Polarion::atomic: writes of several requests,<br/>one transaction in a session of its own"]
@@ -30,7 +31,8 @@ flowchart TB
     restricted -. "Filter::allows on every write request" .-> soap
     handles -- "inputs" --> inputs
     handles -- "polarion.soap()" --> soap
-    mdrs -- "to_html_with_diagrams, to_markdown_with_diagrams,<br/>mermaid::diagrams, render_svg, source_of" --> mdcrate
+    mdrs -- "to_html_with_images, to_markdown_with_diagrams,<br/>diagram::diagrams, render_svg, sanitize_svg,<br/>embed_source, source_of_attachment" --> mdcrate
+    mdrs -- "render(kind, source, deadline)" --> renderer
     soap -- "soap::types" --> convert
     convert --> model
     model -- "results" --> caller
@@ -63,7 +65,8 @@ flowchart TB
   attaches images, and `MarkdownWriteOptions::syntaxes` (`polarion_markdown::Syntaxes`) holds the grammars code is
   highlighted with, which whoever builds the options loads (the commands: `MarkdownSettings` in
   [`syntaxes.rs`](../crates/polarion-commands/src/syntaxes.rs), from `POLARION_SYNTAXES`). The library reads
-  and writes no file: the commands do ([`files.rs`](../crates/polarion-commands/src/files.rs)). A top-level file of its own, so the commands' coverage test sees its methods. The writes call
+  and writes no file: the commands do ([`files.rs`](../crates/polarion-commands/src/files.rs)).
+  A top-level file of its own, so the commands' coverage test sees its methods. The writes call
   `WorkItems::writable` before anything else, render every new diagram before the first upload, upload before
   `updateWorkItem`, and delete only the diagram attachments the old description showed (see
   [Markdown](markdown.md)). The reads and the rendering come first (`write_markdown`); then two steps through
@@ -71,6 +74,14 @@ flowchart TB
   than one write is one transaction. Two steps, because Polarion lists an attachment uploaded in a transaction only
   once it is committed (seen on a live server), and the HTML needs the new attachments' ids, read in between.
   `polarion_markdown` is re-exported.
+  `MarkdownWriteOptions::diagrams` (`Renderers`: the `DiagramKinds`, an `Arc<dyn DiagramRenderer>`, the
+  `RenderLimits`) makes the blocks of further languages diagrams, and `MarkdownReadOptions::diagrams` (the same
+  kinds) reads them back; `DiagramAttachment::language` names each diagram's language in the result. The library
+  runs no program: it calls the caller's `DiagramRenderer::render` (synchronous, within the write's budget,
+  `Budget::admit`), then sanitizes or checks the image and embeds the source itself (`finish`), so a renderer cannot
+  skip that; the commands' renderer runs the programs of a renderer file (`RendererSettings` and
+  `ProcessRenderer` in [`renderers.rs`](../crates/polarion-commands/src/renderers.rs), from `POLARION_RENDERERS`).
+  See [Diagrams](markdown.md#diagrams).
 - **Write inputs** ([`write.rs`](../crates/polarion/src/write.rs)): `NewWorkItem`, `WorkItemUpdate`,
   `NewDocument`, `NewTestRun`, `NewPlan`, ... The create inputs also carry what their create request cannot:
   categories, assignees, links and the other follow-ups of a work item (`NewWorkItem::follow_ups`), the type,

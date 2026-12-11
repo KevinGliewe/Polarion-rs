@@ -6,8 +6,8 @@ use polarion::{Auth, DocumentRef, ItemRef, Polarion};
 
 use crate::error::{CommandError, Result};
 
-/// Everything needed to connect, and the grammars fenced code in Markdown is highlighted with,
-/// usually from environment variables:
+/// Everything needed to connect, the grammars fenced code in Markdown is highlighted with, and
+/// the renderer file of further diagram languages, usually from environment variables:
 ///
 /// | Variable | Meaning |
 /// |---|---|
@@ -19,6 +19,7 @@ use crate::error::{CommandError, Result};
 /// | `POLARION_WRITE_PROJECTS` | comma-separated projects that may be written; none: read-only |
 /// | `POLARION_ALLOW_GLOBAL_WRITES=1` | allow writes not tied to a project (users, global folders, ...) |
 /// | `POLARION_WRITE_TARGETS` | comma-separated objects that may be written, and nothing else (see [`WriteTarget`], [`split_targets`]) |
+/// | `POLARION_RENDERERS` | the renderer file: diagram languages besides mermaid and the programs that render them (see [`RendererSettings`](crate::RendererSettings)) |
 /// | `POLARION_SYNTAXES` | `.sublime-syntax` grammars for highlighting: a path list (`;`-separated on Windows, `:` elsewhere) of folders (their `*.sublime-syntax` files) and files (see [`MarkdownSettings`](crate::MarkdownSettings)) |
 ///
 /// `POLARION_WRITE_TARGETS` is fail-closed: when it is set at all, even empty, the client is
@@ -47,6 +48,10 @@ pub struct Config {
     /// Folders and files of `.sublime-syntax` grammars (`POLARION_SYNTAXES`), loaded by
     /// [`MarkdownSettings`](crate::MarkdownSettings).
     pub syntaxes: Vec<PathBuf>,
+    /// The renderer file (`POLARION_RENDERERS`), loaded by
+    /// [`RendererSettings::load`](crate::RendererSettings::load) where the front end checks its
+    /// configuration.
+    pub renderers: Option<PathBuf>,
 }
 
 impl std::fmt::Debug for Config {
@@ -61,6 +66,7 @@ impl std::fmt::Debug for Config {
             .field("write_targets", &self.write_targets)
             .field("write_targets_project", &self.write_targets_project)
             .field("syntaxes", &self.syntaxes)
+            .field("renderers", &self.renderers)
             .finish()
     }
 }
@@ -147,6 +153,9 @@ impl Config {
             syntaxes: std::env::var_os("POLARION_SYNTAXES")
                 .map(|v| split_paths(&v))
                 .unwrap_or_default(),
+            renderers: std::env::var_os("POLARION_RENDERERS")
+                .filter(|v| !v.is_empty())
+                .map(PathBuf::from),
         }
     }
 

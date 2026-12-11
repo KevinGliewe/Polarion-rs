@@ -2,7 +2,8 @@
 //!
 //! [`to_html`] writes the inline-styled HTML Polarion's rich text editor produces: headings as
 //! bold sized spans, tables with Polarion's table styles, `PREFIX-123` ids as work item links,
-//! `$…$` as formulas, highlighted code, mermaid diagrams as images of SVG attachments.
+//! `$…$` as formulas, highlighted code, mermaid diagrams (and those of languages an external
+//! program renders, [`diagram`]) as images of attachments.
 //! [`to_markdown`] reads such HTML back as canonical Markdown. Formatting Markdown cannot express
 //! stays HTML ([`RawHtml::Keep`], the default), so converting back restores it, or is left out
 //! ([`RawHtml::Drop`]). A self-check converts each block back and writes it conservatively, or as
@@ -17,6 +18,7 @@
 //! directives, HTML comments and other spellings of a construct come back in canonical form (see
 //! `docs/markdown.md`).
 
+pub mod diagram;
 mod emit;
 mod highlight;
 mod html;
@@ -31,17 +33,21 @@ mod syntaxes;
 
 use std::collections::BTreeMap;
 
+pub use diagram::{DiagramKind, DiagramKinds, DiagramSource};
 pub use options::{RawHtml, ToHtmlOptions, ToMarkdownOptions, WorkItemIds};
-pub use refs::{attachment_file_name, attachment_refs, diagram_refs, image_refs, image_urls};
+pub use refs::{
+    attachment_file_name, attachment_refs, diagram_refs, diagram_refs_with, image_refs, image_urls,
+};
 #[doc(hidden)]
 pub use reverse::Report;
 pub use syntaxes::{SyntaxError, Syntaxes};
 
-/// Attachment id by diagram file name (`mermaid-<hash>.svg`, see [`mermaid::Diagram`]).
+/// Attachment id by diagram file name (`mermaid-<hash>.svg`, `<language>-<hash>.<svg|png>`, see
+/// [`diagram::Diagram`]).
 pub type DiagramAttachments = BTreeMap<String, String>;
 
-/// Mermaid source by attachment id (see [`mermaid::source_of`]).
-pub type DiagramSources = BTreeMap<String, String>;
+/// Diagram source and language by attachment id (see [`diagram::source_of_attachment`]).
+pub type DiagramSources = BTreeMap<String, DiagramSource>;
 
 /// Attachment id by image source, as written in the Markdown ([`image_urls`]): the images shown
 /// from attachments instead.
@@ -50,13 +56,14 @@ pub type ImageAttachments = BTreeMap<String, String>;
 /// The source to write for an image, by its source in the HTML ([`image_refs`]).
 pub type ImagePaths = BTreeMap<String, String>;
 
-/// Markdown to Polarion HTML. Mermaid blocks stay code blocks (see [`to_html_with_diagrams`]).
+/// Markdown to Polarion HTML. Diagram blocks stay code blocks (see [`to_html_with_diagrams`]).
 pub fn to_html(markdown: &str, options: &ToHtmlOptions) -> String {
     to_html_with_diagrams(markdown, options, &DiagramAttachments::new())
 }
 
-/// Markdown to Polarion HTML; a mermaid block whose file name is in `diagrams` becomes an image
-/// of that attachment (`<img src="workitemimg:ID">`), the others stay code blocks.
+/// Markdown to Polarion HTML; a diagram block (mermaid, or a language of
+/// [`ToHtmlOptions::diagrams`]) whose file name is in `diagrams` becomes an image of that
+/// attachment (`<img src="workitemimg:ID">`), the others stay code blocks.
 pub fn to_html_with_diagrams(
     markdown: &str,
     options: &ToHtmlOptions,
@@ -90,8 +97,8 @@ pub fn to_markdown(html: &str, options: &ToMarkdownOptions) -> String {
     to_markdown_with_diagrams(html, options, &DiagramSources::new())
 }
 
-/// Polarion HTML to Markdown; an image of an attachment listed in `sources` becomes a
-/// ```` ```mermaid ```` block with that source.
+/// Polarion HTML to Markdown; an image of an attachment listed in `sources` becomes a fenced
+/// block of that language (```` ```mermaid ````, ```` ```d2 ````, …) with that source.
 pub fn to_markdown_with_diagrams(
     html: &str,
     options: &ToMarkdownOptions,

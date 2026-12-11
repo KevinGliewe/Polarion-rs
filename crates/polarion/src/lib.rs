@@ -85,7 +85,10 @@
 //! `polarion_markdown`. With `mermaid`, ```` ```mermaid ```` blocks are rendered to SVG and
 //! attached to the work item as `mermaid-<hash>.svg` (an unchanged diagram is neither rendered
 //! nor uploaded again), and the description shows them as images; reading the description back
-//! restores the blocks. `highlight` highlights fenced code that names its language.
+//! restores the blocks. `highlight` highlights fenced code that names its language. Diagrams of
+//! further languages are rendered by a `DiagramRenderer` the caller provides
+//! (`MarkdownWriteOptions::diagrams`) and attached as `<language>-<hash>.<svg|png>`; the library
+//! sanitizes or checks what it returns and embeds the source, so they are read back as well.
 
 // The mock helpers of the integration tests (`tests/common`), shared by the unit tests, name
 // this crate `polarion`.
@@ -127,8 +130,9 @@ pub use folders::Folders;
 pub use items::WorkItems;
 #[cfg(feature = "markdown")]
 pub use markdown::{
-    DiagramAttachment, ExportedImage, ImageAttachment, LocalImage, MarkdownExport,
-    MarkdownReadOptions, MarkdownUpdate, MarkdownWriteOptions,
+    DiagramAttachment, DiagramRenderer, ExportedImage, ImageAttachment, LocalImage, MarkdownExport,
+    MarkdownReadOptions, MarkdownUpdate, MarkdownWriteOptions, RenderError, RenderLimits,
+    Renderers,
 };
 pub use model::{
     Approval, Attachment, Baseline, Category, Change, Comment, Document, EnumOption, FieldChange,

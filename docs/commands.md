@@ -111,6 +111,9 @@ classDiagram
     class Context {
         polarion
         default_project
+        files
+        markdown
+        renderers
         project(given) String
     }
     Entry ..> CommandInfo : metadata from
@@ -152,8 +155,10 @@ A commit that got no answer is the error code `commitUncertain`.
 
 Results are library types, or the small types in [`output.rs`](../crates/polarion-commands/src/output.rs):
 `Changed` (what a write changed), `Done` (nothing to return), `Download` (bytes, serialized as `{size, base64}`).
-The Markdown writes return the library's `MarkdownUpdate` (`{updated, diagrams?, deleted?, warnings?}`, see
-[Markdown](markdown.md)).
+The Markdown writes return the library's `MarkdownUpdate` (`{updated, diagrams?, images?, deleted?, warnings?}`, each
+diagram with its `fileName`, `language` and `attachment`; see [Markdown](markdown.md)). They and the Markdown reads
+take the diagram languages and renderers of the `Context` (`Context::with_renderers`, a `RendererSettings` the
+front end loaded from the renderer file; none by default).
 
 ## JSON arguments
 

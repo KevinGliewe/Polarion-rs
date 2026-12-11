@@ -1,5 +1,9 @@
 //! The `polarion` binary end to end against a mock SOAP server.
 
+// The diagram renderer of the renderer file tests: this test binary.
+#[path = "../../polarion-commands/tests/support/fake_renderer.rs"]
+mod fake_renderer;
+
 use std::io::Write as _;
 use std::path::PathBuf;
 use std::process::Stdio;
@@ -33,6 +37,7 @@ const VARS: &[&str] = &[
     "POLARION_MCP_ALLOWED_ORIGINS",
     "POLARION_MCP_ALLOWED_HOSTS",
     "POLARION_SYNTAXES",
+    "POLARION_RENDERERS",
 ];
 
 fn envelope(header: &str, body: &str) -> String {
@@ -845,7 +850,7 @@ async fn markdown_from_a_file_is_written_only_with_write_projects() {
     assert_eq!(
         run.stdout,
         format!(
-            "updated: true\ndiagrams:\n  -\n    fileName: {DIAGRAM}\n    attachment: {attachment}\n    uploaded: true\n"
+            "updated: true\ndiagrams:\n  -\n    fileName: {DIAGRAM}\n    language: mermaid\n    attachment: {attachment}\n    uploaded: true\n"
         )
     );
     // Ids with the work item's own prefix are links, others are text.
@@ -1235,6 +1240,374 @@ async fn markdown_writes_highlight_with_the_configured_grammars() {
     .await;
     assert_eq!(run.code, 0, "{}", run.stderr);
     assert_eq!(run.stdout, MARKDOWN);
+}
+
+/// The renderer of the renderer file tests, when this binary is run as one; nothing otherwise.
+#[test]
+fn fake_renderer_entry() {
+    fake_renderer::entry();
+}
+
+/// The text of the first `<qname>` element of a request body (entities decoded).
+fn element(body: &str, qname: &str) -> String {
+    let open = format!("<{qname}>");
+    let start = body
+        .find(&open)
+        .unwrap_or_else(|| panic!("no {open} in {body}"))
+        + open.len();
+    let end = start + body[start..].find(&format!("</{qname}>")).unwrap();
+    body[start..end].to_owned()
+}
+
+/// A renderer file with `d2` (SVG, checking its environment), `dot` (PNG) and `evil` (an SVG
+/// that needs the sanitizer), all run by this test binary.
+fn renderer_file(dir: &TempDir) -> PathBuf {
+    use fake_renderer::{EXPECT, Io, table};
+    let entry = "fake_renderer_entry";
+    let file = dir.0.join("renderers.toml");
+    let toml = [
+        table(
+            "d2",
+            entry,
+            "env",
+            Io::Files,
+            &[(
+                EXPECT,
+                "!POLARION_TOKEN,!POLARION_URL,!POLARION_WRITE_PROJECTS,!POLARION_RENDERERS,\
+                 FAKE_INHERITED=yes,!FAKE_NOT_INHERITED",
+            )],
+            "title = \"D2 diagram\"\ninherit_env = [\"FAKE_INHERITED\"]\nstderr = \"show\"",
+        ),
+        table("dot", entry, "png", Io::Output, &[], "format = \"png\""),
+        table("evil", entry, "evil-svg", Io::Output, &[], ""),
+    ]
+    .concat();
+    std::fs::write(&file, toml).unwrap();
+    file
+}
+
+const RENDERED: &str = "```d2\na -> b\n```\n\n```dot\ndigraph { a -> b }\n```\n\n```evil\nx\n```\n";
+
+#[tokio::test(flavor = "multi_thread")]
+async fn diagrams_of_configured_languages_are_rendered_by_their_programs() {
+    use base64::Engine as _;
+    use polarion::polarion_markdown::DiagramKind;
+    use polarion::polarion_markdown::diagram::{self, DiagramFormat, png};
+
+    let dir = TempDir::new("renderers");
+    let file = renderer_file(&dir);
+    let name = |language: &str, format, source: &str| {
+        DiagramKind::new(language, format, "")
+            .unwrap()
+            .diagram(source)
+            .file_name
+    };
+    let names = [
+        name("d2", DiagramFormat::Svg, "a -> b"),
+        name("dot", DiagramFormat::Png, "digraph { a -> b }"),
+        name("evil", DiagramFormat::Svg, "x"),
+    ];
+    let ids: Vec<String> = names
+        .iter()
+        .enumerate()
+        .map(|(i, n)| format!("{}-{n}", i + 1))
+        .collect();
+    let listed: Vec<(&str, &str)> = ids
+        .iter()
+        .zip(&names)
+        .map(|(id, n)| (id.as_str(), n.as_str()))
+        .collect();
+
+    // Three uploads: a transaction in a session of its own, then the update.
+    let writes = server_with_logouts(2).await;
+    read(&writes, 1, &work_item(None, &[])).await;
+    read(&writes, 2, &work_item(None, &listed)).await;
+    for n in &names {
+        mock(
+            &writes,
+            &["createAttachment>", &format!("fileName>{n}<")],
+            "<createAttachmentResponse/>",
+        )
+        .await;
+    }
+    mock(&writes, &["updateWorkItem>"], "<updateWorkItemResponse/>").await;
+    let run = polarion(
+        Some(&writes),
+        &[
+            ("POLARION_WRITE_PROJECTS", "Sandbox"),
+            ("POLARION_RENDERERS", file.to_str().unwrap()),
+            ("FAKE_INHERITED", "yes"),
+            ("FAKE_NOT_INHERITED", "1"),
+        ],
+        &[
+            "--json",
+            "items",
+            "set-description-markdown",
+            "Sandbox/SB-1",
+            "--markdown",
+            RENDERED,
+        ],
+    )
+    .await;
+    assert_eq!(run.code, 0, "{}", run.stderr);
+    let update = run.json();
+    let diagrams = update["diagrams"].as_array().unwrap();
+    let languages: Vec<&str> = diagrams
+        .iter()
+        .map(|d| d["language"].as_str().unwrap())
+        .collect();
+    assert_eq!(languages, ["d2", "dot", "evil"], "{update}");
+    for (diagram, id) in diagrams.iter().zip(&ids) {
+        assert_eq!(diagram["attachment"], json!(id), "{update}");
+        assert_eq!(diagram["uploaded"], true, "{update}");
+    }
+
+    let created = bodies(&writes, "createAttachment").await;
+    let upload = |n: &str| {
+        let body = created
+            .iter()
+            .find(|b| element(b, "trackeri:fileName") == n)
+            .unwrap();
+        let data = base64::engine::general_purpose::STANDARD
+            .decode(element(body, "trackeri:data"))
+            .unwrap();
+        (element(body, "trackeri:title"), data)
+    };
+    // d2: the renderer's SVG (it saw no credentials), with its source; the kind's title.
+    let (title, data) = upload(&names[0]);
+    assert_eq!(title, "D2 diagram");
+    let svg = String::from_utf8(data).unwrap();
+    assert_eq!(fake_renderer::text_of(&svg), "a -> b");
+    let source = diagram::source_of(&svg).unwrap();
+    assert_eq!(
+        (source.language.as_str(), source.source.as_str()),
+        ("d2", "a -> b")
+    );
+    // dot: the renderer's PNG, with its source in a chunk; the default title.
+    let (title, data) = upload(&names[1]);
+    assert_eq!(title, "dot diagram");
+    assert_eq!(png::strip_source(&data).unwrap(), fake_renderer::PNG);
+    let source = png::source_of(&data).unwrap();
+    assert_eq!(
+        (source.language.as_str(), source.source.as_str()),
+        ("dot", "digraph { a -> b }")
+    );
+    // evil: sanitized; the source is ours, not the one the renderer wrote.
+    let (_, data) = upload(&names[2]);
+    let svg = String::from_utf8(data).unwrap();
+    for unsafe_part in [
+        "<script",
+        "onclick",
+        "https://evil",
+        "foreignObject",
+        "spoofed",
+    ] {
+        assert!(!svg.contains(unsafe_part), "{unsafe_part}: {svg}");
+    }
+    let source = diagram::source_of(&svg).unwrap();
+    assert_eq!(
+        (source.language.as_str(), source.source.as_str()),
+        ("evil", "x")
+    );
+
+    // The description shows the attachments.
+    let html = element(&bodies(&writes, "updateWorkItem").await[0], "types:content");
+    for id in &ids {
+        assert!(html.contains(&format!("workitemimg:{id}")), "{html}");
+    }
+
+    // Read back with the renderer file: the code blocks again, from the images.
+    let attachments = [
+        upload(&names[0]).1,
+        upload(&names[1]).1,
+        upload(&names[2]).1,
+    ];
+    let reads = server().await;
+    read(&reads, 1, &work_item(Some(("text/html", &html)), &listed)).await;
+    for (id, data) in ids.iter().zip(&attachments) {
+        mock(
+            &reads,
+            &["getAttachment>", &format!("attachmentId>{id}<")],
+            &format!(
+                "<getAttachmentResponse><getAttachmentReturn>{}</getAttachmentReturn></getAttachmentResponse>",
+                base64::engine::general_purpose::STANDARD.encode(data)
+            ),
+        )
+        .await;
+    }
+    let read_args = ["items", "description-markdown", "Sandbox/SB-1"];
+    let run = polarion(
+        Some(&reads),
+        &[("POLARION_RENDERERS", file.to_str().unwrap())],
+        &read_args,
+    )
+    .await;
+    assert_eq!(run.code, 0, "{}", run.stderr);
+    assert_eq!(run.stdout, RENDERED);
+
+    // Without it they are images, and not even fetched.
+    let images = server().await;
+    read(&images, 1, &work_item(Some(("text/html", &html)), &listed)).await;
+    let run = polarion(Some(&images), &[], &read_args).await;
+    assert_eq!(run.code, 0, "{}", run.stderr);
+    for id in &ids {
+        assert!(
+            run.stdout.contains(&format!("workitemimg:{id}")),
+            "{}",
+            run.stdout
+        );
+    }
+    assert!(!run.stdout.contains("```"), "{}", run.stdout);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_renderer_that_fails_stops_the_write_or_leaves_a_code_block() {
+    use fake_renderer::{Io, STDERR_MARKER, table};
+    let dir = TempDir::new("renderers-fail");
+    let file = dir.0.join("renderers.toml");
+    std::fs::write(
+        &file,
+        table("d2", "fake_renderer_entry", "fail", Io::Stdio, &[], ""),
+    )
+    .unwrap();
+    let markdown = "```d2\nsecret -> leak\n```";
+    let args = [
+        "--json",
+        "items",
+        "set-description-markdown",
+        "Sandbox/SB-1",
+        "--markdown",
+        markdown,
+    ];
+    let env = [
+        ("POLARION_WRITE_PROJECTS", "Sandbox"),
+        ("POLARION_RENDERERS", file.to_str().unwrap()),
+    ];
+
+    // Refused before anything is written; the error does not quote what the renderer printed,
+    // which goes to standard error alone.
+    let refused = server().await;
+    read(&refused, 1, &work_item(None, &[])).await;
+    let run = polarion(Some(&refused), &env, &args).await;
+    assert_eq!(run.code, 1, "{}", run.stderr);
+    // The renderer's lines, then the error.
+    let (logged, last) = run.stderr.trim().rsplit_once('\n').unwrap();
+    let error: Value = serde_json::from_str(last).unwrap();
+    assert_eq!(error["error"]["code"], "invalid", "{error}");
+    assert_eq!(
+        error["error"]["message"],
+        "d2 diagram (secret -> leak) could not be rendered: the renderer failed with exit code 3; \
+         allow-unrendered writes it as a code block"
+    );
+    assert!(
+        logged.starts_with("polarion: the d2 renderer failed (exit code: 3); it printed:\n")
+            && logged.contains(&format!("{STDERR_MARKER}: cannot parse secret -> leak")),
+        "{}",
+        run.stderr
+    );
+    assert!(!run.stdout.contains(STDERR_MARKER), "{}", run.stdout);
+
+    // With allow-unrendered: a code block and a warning.
+    let written = server().await;
+    read(&written, 1, &work_item(None, &[])).await;
+    mock(&written, &["updateWorkItem>"], "<updateWorkItemResponse/>").await;
+    let run = polarion(
+        Some(&written),
+        &env,
+        &[&args[..], &["--allow-unrendered"]].concat(),
+    )
+    .await;
+    assert_eq!(run.code, 0, "{}", run.stderr);
+    let update = run.json();
+    assert_eq!(
+        update["warnings"],
+        json!([
+            "d2 diagram (secret -> leak) could not be rendered and is written as a code block: \
+             the renderer failed with exit code 3"
+        ])
+    );
+    let html = element(
+        &bodies(&written, "updateWorkItem").await[0],
+        "types:content",
+    );
+    assert!(
+        html.contains("secret -&gt; leak") && !html.contains("<img"),
+        "{html}"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_empty_renderer_file_variable_is_not_set() {
+    // What `-e POLARION_RENDERERS=` or a profile's `${POLARION_RENDERERS-}` passes on: no
+    // renderer file, not a usage error of every command.
+    let empty = [("POLARION_RENDERERS", "")];
+    let run = polarion(None, &empty, &["commands", "session"]).await;
+    assert_eq!(run.code, 0, "{}", run.stderr);
+    // The server: the command line is accepted (what stops it is `--json`, checked after).
+    let run = polarion(None, &empty, &["mcp", "--json"]).await;
+    assert!(run.stderr.contains("do not apply"), "{}", run.stderr);
+    // The option still names a file.
+    let dir = TempDir::new("renderers-empty");
+    let bad = dir.0.join("bad.toml");
+    std::fs::write(&bad, "[renderers.d2]\ncommand = 'x'\ncolour = 1\n").unwrap();
+    let run = polarion(
+        None,
+        &empty,
+        &["--renderers", bad.to_str().unwrap(), "items", "get", "SB-1"],
+    )
+    .await;
+    assert_eq!(run.code, 1, "{}", run.stderr);
+    assert!(
+        run.stderr.contains("unknown field `colour`"),
+        "{}",
+        run.stderr
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_renderer_file_that_does_not_load_stops_every_command() {
+    let dir = TempDir::new("renderers-bad");
+    let bad = dir.0.join("bad.toml");
+    std::fs::write(
+        &bad,
+        "[renderers.d2]\ncommand = \"no-such-renderer-anywhere\"\n",
+    )
+    .unwrap();
+    let good = renderer_file(&dir);
+    for (env, args) in [
+        (
+            vec![("POLARION_RENDERERS", bad.to_str().unwrap())],
+            vec!["--json", "items", "description-markdown", "Sandbox/SB-1"],
+        ),
+        // The option wins over the environment.
+        (
+            vec![("POLARION_RENDERERS", good.to_str().unwrap())],
+            vec![
+                "--json",
+                "--renderers",
+                bad.to_str().unwrap(),
+                "items",
+                "get",
+                "Sandbox/SB-1",
+            ],
+        ),
+    ] {
+        let untouched = MockServer::start().await;
+        let run = polarion(Some(&untouched), &env, &args).await;
+        assert_eq!(run.code, 1, "{}", run.stderr);
+        let error: Value = serde_json::from_str(run.stderr.trim()).unwrap();
+        assert_eq!(error["error"]["code"], "config", "{error}");
+        let message = error["error"]["message"].as_str().unwrap();
+        assert!(
+            message.starts_with(&format!("renderer file {}: ", bad.display()))
+                && message.contains("`no-such-renderer-anywhere` is not found on PATH"),
+            "{message}"
+        );
+        assert!(
+            untouched.received_requests().await.unwrap().is_empty(),
+            "nothing may be sent, not even a login"
+        );
+    }
 }
 
 #[tokio::test(flavor = "multi_thread")]

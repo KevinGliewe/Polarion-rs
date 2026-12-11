@@ -285,7 +285,7 @@ pub(super) fn render(
         forward: ToHtmlOptions {
             work_items: options.work_items.clone(),
             highlight: false,
-            syntaxes: crate::Syntaxes::default(),
+            ..ToHtmlOptions::default()
         },
         keep: options.raw_html == RawHtml::Keep,
         fallbacks: 0,

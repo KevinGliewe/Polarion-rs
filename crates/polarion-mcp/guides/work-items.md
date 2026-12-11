@@ -107,6 +107,13 @@ The description is Polarion rich text (HTML). Read and write it as Markdown inst
   stays a code block). Reading gives the mermaid code blocks back. The renderer follows mermaid.js (current
   syntax, all diagram kinds). Not supported: formulas (`$$…$$`) in labels. Refused as too large: more than
   50,000 bytes or 1,000 lines, more than 500 edges in a flowchart.
+- Further diagram languages exist only when the server's instructions name them (for example "Code blocks of d2
+  (SVG) become image attachments as well"): their code blocks are rendered by programs of the server, attached as
+  `<language>-<hash>.svg` or `.png` and read back as code blocks, as mermaid's are; `keep-orphans` and
+  `allow-unrendered` apply the same way. A failure (an error of the program, a timeout, a diagram too large, more
+  diagrams in one write than the server renders) fails the write before anything is written, unless
+  `allow-unrendered`. The language name after the fence must be the one the instructions give. Code blocks of
+  other languages stay code.
 - Ids with the work item's own prefix (`MP-7` in `MP-42`) become work item links; `id-prefixes` names other
   prefixes (`*` any, `none` no links). Write `MP\-7` for plain text.
 - Formatting Markdown cannot express (colors, fonts, alignment, merged cells) is read as inline HTML; keep it

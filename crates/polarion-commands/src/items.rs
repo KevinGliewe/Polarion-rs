@@ -645,23 +645,34 @@ pub struct DescriptionMarkdown {
 }
 
 impl DescriptionMarkdown {
-    fn options(&self) -> Result<MarkdownReadOptions> {
-        Ok(MarkdownReadOptions {
-            raw_html: if self.drop_html {
-                RawHtml::Drop
-            } else {
-                RawHtml::Keep
-            },
-            work_items: work_item_ids(&self.id_prefixes)?,
-        })
+    fn options(&self, cx: &Context<'_>) -> Result<MarkdownReadOptions> {
+        read_options(cx, self.drop_html, &self.id_prefixes)
     }
+}
+
+/// The options of the Markdown reads: the diagrams of the context's languages become their
+/// fenced blocks, as mermaid's do.
+fn read_options(
+    cx: &Context<'_>,
+    drop_html: bool,
+    id_prefixes: &[String],
+) -> Result<MarkdownReadOptions> {
+    Ok(MarkdownReadOptions {
+        raw_html: if drop_html {
+            RawHtml::Drop
+        } else {
+            RawHtml::Keep
+        },
+        work_items: work_item_ids(id_prefixes)?,
+        diagrams: cx.renderers.kinds().clone(),
+    })
 }
 
 impl Run for DescriptionMarkdown {
     type Output = String;
 
     async fn run(self, cx: &Context<'_>) -> Result<Self::Output> {
-        let options = self.options()?;
+        let options = self.options(cx)?;
         Ok(cx
             .polarion
             .items()
@@ -709,14 +720,7 @@ impl Run for ExportDescription {
     type Output = ExportedDescription;
 
     async fn run(self, cx: &Context<'_>) -> Result<Self::Output> {
-        let options = MarkdownReadOptions {
-            raw_html: if self.drop_html {
-                RawHtml::Drop
-            } else {
-                RawHtml::Keep
-            },
-            work_items: work_item_ids(&self.id_prefixes)?,
-        };
+        let options = read_options(cx, self.drop_html, &self.id_prefixes)?;
         let item = self.item.resolve(cx)?;
         // Before the server is asked: a folder that cannot be written to fails the command.
         cx.files.check(self.dir.path())?;
@@ -825,7 +829,8 @@ fn work_item_ids(prefixes: &[String]) -> Result<Option<WorkItemIds>> {
 }
 
 /// The options of the Markdown writes; fenced code is highlighted, with the context's grammars
-/// (loaded now if they were not).
+/// (loaded now if they were not), and the diagrams of the context's languages are rendered by
+/// their renderers.
 fn write_options(
     cx: &Context<'_>,
     id_prefixes: &[String],
@@ -837,6 +842,7 @@ fn write_options(
         keep_orphans,
         allow_unrendered,
         syntaxes: cx.markdown.syntaxes()?,
+        diagrams: cx.renderers.renderers().clone(),
         ..MarkdownWriteOptions::default()
     })
 }
@@ -2276,27 +2282,28 @@ mod tests {
 
     #[test]
     fn markdown_options_come_from_the_arguments() {
-        let read: DescriptionMarkdown = crate::parse_as(json!({"item": "P-1"})).unwrap();
-        assert_eq!(read.options().unwrap(), MarkdownReadOptions::default());
-        let read: DescriptionMarkdown =
-            crate::parse_as(json!({"item": "P-1", "drop-html": true, "id-prefixes": "MP, OP"}))
-                .unwrap();
-        assert_eq!(
-            read.options().unwrap(),
-            MarkdownReadOptions {
-                raw_html: RawHtml::Drop,
-                work_items: Some(WorkItemIds::Prefixes(strings(&["MP", "OP"]))),
-            }
-        );
-        let read: DescriptionMarkdown =
-            crate::parse_as(json!({"item": "P-1", "id-prefixes": "mp"})).unwrap();
-        assert!(read.options().is_err());
-
         let polarion =
             polarion::Polarion::builder("http://localhost:9", polarion::Auth::Token("t".into()))
                 .build()
                 .unwrap();
         let cx = Context::new(&polarion, None);
+        let read: DescriptionMarkdown = crate::parse_as(json!({"item": "P-1"})).unwrap();
+        assert_eq!(read.options(&cx).unwrap(), MarkdownReadOptions::default());
+        let read: DescriptionMarkdown =
+            crate::parse_as(json!({"item": "P-1", "drop-html": true, "id-prefixes": "MP, OP"}))
+                .unwrap();
+        assert_eq!(
+            read.options(&cx).unwrap(),
+            MarkdownReadOptions {
+                raw_html: RawHtml::Drop,
+                work_items: Some(WorkItemIds::Prefixes(strings(&["MP", "OP"]))),
+                ..MarkdownReadOptions::default()
+            }
+        );
+        let read: DescriptionMarkdown =
+            crate::parse_as(json!({"item": "P-1", "id-prefixes": "mp"})).unwrap();
+        assert!(read.options(&cx).is_err());
+
         assert_eq!(
             write_options(&cx, &[], false, false).unwrap(),
             MarkdownWriteOptions::default()
@@ -2311,6 +2318,7 @@ mod tests {
                 keep_orphans: true,
                 allow_unrendered: true,
                 images: Vec::new(),
+                diagrams: polarion::Renderers::default(),
             }
         );
 
@@ -2327,6 +2335,24 @@ mod tests {
         let broken = crate::MarkdownSettings::new(vec!["no-such.sublime-syntax".into()]);
         let e = write_options(&cx.with_markdown(&broken), &[], false, false).unwrap_err();
         assert_eq!(e.code, "config");
+
+        // The context's renderers: their languages are read back and rendered, by the same
+        // renderer.
+        let exe = std::env::current_exe().unwrap();
+        let renderers = crate::RendererSettings::from_toml(
+            &format!("[renderers.d2]\ncommand = '{}'\n", exe.display()),
+            exe.parent().unwrap(),
+        )
+        .unwrap();
+        let cx = cx.with_renderers(&renderers);
+        let read: DescriptionMarkdown = crate::parse_as(json!({"item": "P-1"})).unwrap();
+        let options = read.options(&cx).unwrap();
+        assert_eq!(&options.diagrams, renderers.kinds());
+        assert_eq!(options.diagrams.languages().collect::<Vec<_>>(), ["d2"]);
+        let options = write_options(&cx, &[], false, false).unwrap();
+        assert_eq!(&options.diagrams, renderers.renderers());
+        assert!(options.diagrams.renderer.is_some());
+        assert!(format!("{cx:?}").contains(r#"renderers: ["d2"]"#), "{cx:?}");
     }
 
     #[test]

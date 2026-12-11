@@ -1,86 +1,16 @@
-//! The diagram source inside the SVG's `<metadata>`, the markup scanner this module needs, and the
-//! well-formedness check of a rendered SVG ([`check_well_formed`]).
-//!
-//! [`embed_source`] writes
-//! `<metadata><mermaid xmlns="urn:polarion-rs:mermaid" version="1">SOURCE</mermaid></metadata>`
-//! right after the root start tag; [`source_of`] finds that element by string search, so it also
-//! works when the rest of the SVG is not well-formed XML.
+//! The XML a diagram's SVG is made of: a markup scanner that reads tags the way an HTML tokenizer
+//! does ([`Markup`]), character references ([`unescape`]), escaping text ([`escape_text`]), and the
+//! well-formedness check of a finished SVG ([`check_well_formed`]). No dependencies, always
+//! compiled.
 
 use std::borrow::Cow;
 
-use super::NAMESPACE;
 use crate::html::xml_allows;
-
-/// The `version` attribute of the `<mermaid>` element: the embedding format. A new format needs a
-/// new version and a new [`super::PROFILE`].
-const VERSION: &str = "1";
-
-/// The SVG with `source` embedded in a `<metadata>` element right after the root start tag (a
-/// self-closing root `<svg …/>` becomes `<svg …>…</svg>`).
-///
-/// The source is escaped (`&`, `<`, `>`, and a carriage return as `&#13;`); characters XML 1.0 does
-/// not allow (C0 controls other than tab and line breaks, U+FFFE, U+FFFF) become U+FFFD, so only a
-/// source without them comes back unchanged from [`source_of`]. An input without a complete root
-/// start tag is returned unchanged.
-pub fn embed_source(svg: &str, source: &str) -> String {
-    let Some(root) = Markup::new(svg).find_map(|item| match item {
-        Item::Start(tag) => Some(tag),
-        _ => None,
-    }) else {
-        return svg.to_owned();
-    };
-    if !root.closed {
-        return svg.to_owned();
-    }
-    let metadata = format!(
-        "<metadata><mermaid xmlns=\"{NAMESPACE}\" version=\"{VERSION}\">{}</mermaid></metadata>",
-        escape_text(source)
-    );
-    let mut out = String::with_capacity(svg.len() + metadata.len() + root.name.len() + 3);
-    if root.self_closing {
-        // `<svg …/>`: the tag without its `/>`, then `>`.
-        out.push_str(&svg[..root.end - 2]);
-        out.push('>');
-        out.push_str(&metadata);
-        out.push_str("</");
-        out.push_str(root.name);
-        out.push('>');
-    } else {
-        out.push_str(&svg[..root.end]);
-        out.push_str(&metadata);
-    }
-    out.push_str(&svg[root.end..]);
-    out
-}
-
-/// The source embedded by [`embed_source`], if the SVG has one: the content of the first
-/// `<mermaid xmlns="urn:polarion-rs:mermaid" version="1">` element, unescaped (`&lt;` `&gt;`
-/// `&amp;` `&quot;` `&apos;` `&#N;` `&#xN;`, CDATA sections).
-pub fn source_of(svg: &str) -> Option<String> {
-    let mut from = 0;
-    while let Some(found) = svg[from..].find("<mermaid") {
-        let start = from + found;
-        from = start + 1;
-        let tag = parse_start_tag(svg, start);
-        if tag.name != "mermaid"
-            || !tag.closed
-            || tag.attr(svg, "xmlns").as_deref() != Some(NAMESPACE)
-            || tag.attr(svg, "version").as_deref() != Some(VERSION)
-        {
-            continue;
-        }
-        if tag.self_closing {
-            return Some(String::new());
-        }
-        return element_text(svg, tag.end, "mermaid");
-    }
-    None
-}
 
 /// The text of an element from `from` (after its start tag) to its end tag `</name>`: character
 /// data unescaped, CDATA sections as they are. `None` when the element holds other markup or does
 /// not end.
-fn element_text(svg: &str, from: usize, name: &str) -> Option<String> {
+pub(crate) fn element_text(svg: &str, from: usize, name: &str) -> Option<String> {
     let mut text = String::new();
     let mut rest = &svg[from..];
     loop {
@@ -103,7 +33,7 @@ fn element_text(svg: &str, from: usize, name: &str) -> Option<String> {
 
 /// Text as XML character data: `&`, `<` and `>` escaped, a carriage return as `&#13;` (an XML
 /// parser turns a literal one into a line feed), characters XML does not allow as U+FFFD.
-fn escape_text(text: &str) -> String {
+pub(crate) fn escape_text(text: &str) -> String {
     let mut out = String::with_capacity(text.len() + text.len() / 8);
     for c in text.chars() {
         match c {
@@ -125,7 +55,7 @@ fn is_xml_space(c: char) -> bool {
 /// Text or an attribute value with its character references resolved: `&lt;` `&gt;` `&amp;`
 /// `&quot;` `&apos;`, `&#N;` and `&#xN;` (a reference to a character XML does not allow becomes
 /// U+FFFD). Anything else, an unknown entity or a bare `&`, stays as it is.
-pub(super) fn unescape(text: &str) -> Cow<'_, str> {
+pub(crate) fn unescape(text: &str) -> Cow<'_, str> {
     if !text.contains('&') {
         return Cow::Borrowed(text);
     }
@@ -152,7 +82,7 @@ pub(super) fn unescape(text: &str) -> Cow<'_, str> {
 /// The character the reference at the start of `s` (which starts with `&`) stands for, and the
 /// reference's length; `None` unless `s` starts with a well-formed reference to one of XML's five
 /// entities or to a character.
-pub(super) fn reference(s: &str) -> Option<(char, usize)> {
+pub(crate) fn reference(s: &str) -> Option<(char, usize)> {
     let b = s.as_bytes();
     if b.get(1) == Some(&b'#') {
         let (radix, digits) = if matches!(b.get(2), Some(b'x' | b'X')) {
@@ -194,8 +124,7 @@ pub(super) fn reference(s: &str) -> Option<(char, usize)> {
 
 /// A piece of an SVG document ([`Markup`]); positions are byte offsets, `end` exclusive.
 #[derive(Debug)]
-#[cfg_attr(not(feature = "mermaid"), allow(dead_code))]
-pub(super) enum Item<'a> {
+pub(crate) enum Item<'a> {
     /// Character data, also a `<` that starts no markup.
     Text,
     /// A start tag `<name …>` or an empty-element tag `<name …/>`.
@@ -217,13 +146,13 @@ pub(super) enum Item<'a> {
 /// construct extends to the end of the input. For well-formed XML this is how an XML parser reads
 /// it, too.
 #[derive(Debug)]
-pub(super) struct Markup<'a> {
+pub(crate) struct Markup<'a> {
     s: &'a str,
     pos: usize,
 }
 
 impl<'a> Markup<'a> {
-    pub(super) fn new(s: &'a str) -> Self {
+    pub(crate) fn new(s: &'a str) -> Self {
         Self { s, pos: 0 }
     }
 }
@@ -307,24 +236,23 @@ fn name_len(s: &str) -> usize {
 
 /// A start tag ([`parse_start_tag`]).
 #[derive(Debug)]
-#[cfg_attr(not(feature = "mermaid"), allow(dead_code))]
-pub(super) struct StartTag<'a> {
+pub(crate) struct StartTag<'a> {
     /// The offset of the `<`.
-    pub(super) start: usize,
+    pub(crate) start: usize,
     /// The offset after the `>` (the end of the input when the tag does not end).
-    pub(super) end: usize,
+    pub(crate) end: usize,
     /// The qualified name, e.g. `svg` or `svg:a`.
-    pub(super) name: &'a str,
-    pub(super) attrs: Vec<Attr<'a>>,
+    pub(crate) name: &'a str,
+    pub(crate) attrs: Vec<Attr<'a>>,
     /// An empty-element tag `<name …/>`.
-    pub(super) self_closing: bool,
+    pub(crate) self_closing: bool,
     /// Whether the tag ends with `>`.
-    pub(super) closed: bool,
+    pub(crate) closed: bool,
 }
 
 impl StartTag<'_> {
     /// The unescaped value of the first attribute with this name.
-    pub(super) fn attr<'s>(&self, s: &'s str, name: &str) -> Option<Cow<'s, str>> {
+    pub(crate) fn attr<'s>(&self, s: &'s str, name: &str) -> Option<Cow<'s, str>> {
         self.attrs
             .iter()
             .find(|a| a.name == name)
@@ -335,19 +263,18 @@ impl StartTag<'_> {
 
 /// An attribute of a [`StartTag`].
 #[derive(Debug)]
-#[cfg_attr(not(feature = "mermaid"), allow(dead_code))]
-pub(super) struct Attr<'a> {
+pub(crate) struct Attr<'a> {
     /// From the separator before the name (whitespace or `/`) to the end of the value, after its
     /// closing quote: removing `start..end` removes the attribute.
-    pub(super) start: usize,
-    pub(super) end: usize,
-    pub(super) name: &'a str,
+    pub(crate) start: usize,
+    pub(crate) end: usize,
+    pub(crate) name: &'a str,
     /// Where the raw value is (still escaped, without its quotes); `None` without `=`.
-    pub(super) value: Option<(usize, usize)>,
+    pub(crate) value: Option<(usize, usize)>,
 }
 
 /// The start tag whose `<` is at `start`; a tag name must start right after it.
-pub(super) fn parse_start_tag(s: &str, start: usize) -> StartTag<'_> {
+pub(crate) fn parse_start_tag(s: &str, start: usize) -> StartTag<'_> {
     let name_end = start + 1 + name_len(&s[start + 1..]);
     let tail = parse_tail(s, name_end);
     StartTag {
@@ -449,10 +376,10 @@ const XMLNS_NAMESPACE: &str = "http://www.w3.org/2000/xmlns/";
 /// Why `doc` is not a well-formed XML 1.0 document with namespaces, if it is not (the message
 /// names a byte offset). Browsers and exporters do not display an SVG that is not, so a rendered
 /// SVG must pass this. Comments, CDATA sections, processing instructions and declarations count
-/// as errors: the sanitizer removes them all, so no DTD declares entities either, and only XML's
-/// five entities and character references are references.
-#[cfg_attr(not(feature = "mermaid"), allow(dead_code))]
-pub(super) fn check_well_formed(doc: &str) -> Result<(), String> {
+/// as errors: the sanitizer removes them all (the external policies keep a CDATA section's text,
+/// escaped), so no DTD declares entities either, and only XML's five entities and character
+/// references are references.
+pub fn check_well_formed(doc: &str) -> Result<(), String> {
     if let Some((at, c)) = doc.char_indices().find(|&(_, c)| !xml_allows(c)) {
         return Err(format!(
             "U+{:04X} at byte {at} is a character XML does not allow",

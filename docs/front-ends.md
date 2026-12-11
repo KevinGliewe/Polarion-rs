@@ -14,9 +14,11 @@ flowchart LR
     clap -- "polarion commands AREA" --> list["list: AREAS + CATALOG<br/>--json adds input and output schemas"]
     clap -- "polarion mcp" --> server["polarion_mcp::run(Global::config(), --http, --config)<br/>the MCP server, below"]
     clap -- "polarion AREA COMMAND ..." --> cmd["Top::Run(Cli) → AnyCommand::from"]
-    cmd --> connect["Global::config() → Config::connect()<br/>env, overridden by options;<br/>write targets → restrict_writes"]
+    cmd --> rend["RendererSettings::load(--renderers or POLARION_RENDERERS)<br/>the renderer file, its programs found"]
+    rend --> connect["Global::config() → Config::connect()<br/>env, overridden by options;<br/>write targets → restrict_writes"]
+    rend -. "a renderer file that does not load,<br/>a program that is not found" .-> cfgerr
     connect -. "a write target that<br/>does not resolve" .-> cfgerr(["config error, exit 1,<br/>nothing sent"])
-    connect --> run["AnyCommand::run(Context)"]
+    connect --> run["AnyCommand::run(Context)<br/>with_files, with_markdown, with_renderers"]
     run --> logout["Polarion::logout()<br/>every run ends its session"]
     logout --> value["serde_json::to_value(AnyOutput)"]
     value -- "--json" --> json["render::json<br/>pretty on a terminal, one line when piped"]
@@ -43,6 +45,13 @@ flowchart LR
   before anything is sent) and passes their URIs to `PolarionBuilder::restrict_writes`, never a create budget (see
   [the write guard](library.md#the-write-guard)). An empty `-p` or `POLARION_PROJECT` is no project, and a
   `POLARION_WRITE_TARGETS` that is not Unicode is a `config` error.
+- **Renderer file:** `--renderers` (or `POLARION_RENDERERS`, read by `Config::from_env` only, not by clap, which
+  would refuse an empty path: an empty variable is no file; `Config::renderers` keeps the path) is loaded by `run` in `main.rs` before it connects, for every command but
+  `polarion commands` (`RendererSettings::load`, [`renderers.rs`](../crates/polarion-commands/src/renderers.rs)):
+  a file that does not parse, a value out of range or a program that is not found is a `config` error before
+  anything is sent, so a broken file stops every command, reads included. The commands get it through
+  `Context::with_renderers`: the Markdown reads take its kinds (`MarkdownReadOptions::diagrams`), the writes its
+  `Renderers`. The grammars, by contrast, are read by the first Markdown write.
 - **Output:** JSON output is the library's serde form, unchanged. Text output in
   [`render.rs`](../crates/polarion-cli/src/render.rs) follows the command's `View`:
   - `Table(columns)`: a table with the given columns
@@ -73,21 +82,30 @@ flowchart LR
     wt --> sel["Selection::load(…, Config::writes_enabled())<br/>config.rs: which tools"]
     sel --> ex["Exchange::from_env()<br/>files.rs: POLARION_MCP_FILES"]
     ex --> gr["grammars() (lib.rs)<br/>POLARION_SYNTAXES loaded (MarkdownSettings);<br/>refused inside or around POLARION_MCP_FILES"]
-    gr --> new["PolarionMcp::new<br/>tools built once, Polarion client created<br/>(logs in on the first call)"]
+    gr --> rn["renderers() (lib.rs)<br/>POLARION_RENDERERS, else the config file's renderers:<br/>RendererSettings::load; the file and its programs<br/>refused inside or around POLARION_MCP_FILES"]
+    rn --> new["PolarionMcp::new<br/>tools built once, Polarion client created<br/>(logs in on the first call)"]
     new -- "default" --> stdio["stdio::run<br/>rmcp over stdin and stdout,<br/>multi-threaded runtime"]
     new -- "--http ADDR" --> http["http::run<br/>Streamable HTTP at /mcp"]
     sel -. "bad config" .-> exit(["exit 1 with a message"])
     ex -. "not a directory" .-> exit
     wt -. "an entry that does not resolve" .-> exit
     gr -. "a grammar does not load" .-> exit
+    rn -. "the renderer file does not load,<br/>a program is not found" .-> exit
 ```
 
 `polarion mcp` refuses `--json` and `--out` (exit 2): the server's results go to its client. The grammars of
 `POLARION_SYNTAXES` (or `--syntaxes`) are loaded before anything is served, so a broken one stops the server with a
 message naming the file instead of failing the first Markdown write; the CLI loads them at its first Markdown
 write. A grammar path inside the exchange folder, or one that contains it, is refused: clients write files there.
+The renderer file is loaded at startup too (`renderers` in `lib.rs`): `POLARION_RENDERERS` or `--renderers`,
+else the config file's `renderers` key, a relative path resolved against the config file's folder
+(`Selection::renderers`); a file that does not load, or a program that is not found, stops the server. The file
+and every program it runs must not be inside the exchange folder, nor contain it, so a client cannot plant a
+renderer or its configuration.
 `run` and the help text `HELP` are all that `polarion-mcp` exports. In stdio mode standard output carries the protocol only; every
-message of the server goes to standard error, with the prefix `polarion mcp:`.
+message of the server goes to standard error, with the prefix `polarion mcp:`, what a renderer printed when it
+failed with `stderr = "hide"` included (`renderers` sets it with `RendererSettings::log_as`; the CLI keeps the
+default `polarion:`).
 
 `PolarionMcp` is an rmcp `ServerHandler` whose tools are built at run time from the catalog (no `#[tool]` macros),
 in [`server.rs`](../crates/polarion-mcp/src/server.rs). Its state (tools, client, settings) sits behind an `Arc`,
@@ -171,15 +189,19 @@ flowchart TD
 - **Errors:** failures of a command, including refused writes, are tool results with `isError`, so the agent can
   read and react to them. Only an unknown tool name is a protocol error.
 - **Busy commands:** rmcp handles each request in a task of its own. The Markdown writes (`CPU_BOUND`) render
-  mermaid diagrams on the calling thread, for up to seconds; on the multi-threaded runtimes of both transports
-  they run inside `tokio::task::block_in_place`, so the runtime moves its other tasks (other requests, pings,
-  cancellations) to another thread meanwhile. `run()` matches them by command name, so this holds for their
+  mermaid diagrams on the calling thread, for up to seconds, and wait for the programs of the renderer file
+  synchronously, up to its `per_write` budget; on the multi-threaded runtimes of both transports they run inside
+  `tokio::task::block_in_place`, so the runtime moves its other tasks (other requests, pings, cancellations) to
+  another thread meanwhile. A render holds one of the renderer file's `concurrency` slots (`Slots` in
+  `renderers.rs`), process-wide. `run()` matches them by command name, so this holds for their
   curated tools and `polarion_call` alike.
 - **Instructions:** the `initialize` instructions describe the generic tools that are listed, name the curated
   write tools that are listed, by area (`write_tool_instructions`), and name the Markdown commands only as far as
   they are offered: not disabled, reachable by a tool of their own or `polarion_call`, and the writes only when
   work items may be written (`markdown_instructions`, which with the writes also lists the fence names of the custom
-  grammars, `Syntaxes::custom_languages`). Both decide what may be written with `writable(kinds)`:
+  grammars, `Syntaxes::custom_languages`, and the languages of the renderer file with their format, "Code blocks of
+  d2 (SVG) become image attachments as well, rendered by programs of this server"; a read-only server names them
+  among the diagrams that come back as code blocks). Both decide what may be written with `writable(kinds)`:
   each curated write changes one kind of object and may name others (`Kind::needed`: work item, document, test
   run or plan by its area, but `set_test_steps` writes a test case, a work item; `add_test_record` also names
   its test case and `add_plan_items`/`remove_plan_items` their work items), and kinds may be written with write
@@ -306,5 +328,8 @@ flowchart LR
   the uploads of a Markdown description, its update and deletes) are not affected: the library runs them as one
   transaction in a Polarion session of their own (`Polarion::atomic`, see
   [Library](library.md#writes-of-several-requests)).
+- **Diagram renderers** run over HTTP too, for every client: one process, so the renderer file's `concurrency`
+  bounds the renders of all clients together, and each write stays within `per_write`, `max_diagrams` and
+  `max_write_bytes`. Their sources come from the clients (see [Security](markdown.md#security)).
 - **Shutdown:** Ctrl-C or SIGTERM cancels rmcp's token, axum shuts down gracefully, and `PolarionMcp::shutdown`
   ends the Polarion session. Over stdio, the session ends when stdin closes.

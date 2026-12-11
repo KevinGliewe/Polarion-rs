@@ -20,7 +20,9 @@ use scraper::{CaseSensitivity, ElementRef, Html, Node};
 use super::css::{self, Decl, Style, Wrapper};
 use super::raw;
 use crate::styles::{self, Align};
-use crate::{DiagramSources, RawHtml, ToMarkdownOptions, html, ids, mermaid, refs};
+use crate::{
+    DiagramSource, DiagramSources, RawHtml, ToMarkdownOptions, diagram, html, ids, mermaid, refs,
+};
 
 /// Elements nested deeper than this become their text.
 pub(super) const MAX_DEPTH: usize = 64;
@@ -251,8 +253,8 @@ pub(super) enum Block {
     Alert(AlertType, Option<String>, Container),
     /// A code block: language (maybe empty) and text.
     Code(String, String),
-    /// A mermaid diagram (its source).
-    Diagram(String),
+    /// A diagram: its language (`mermaid`, a kind's) and source.
+    Diagram(String, String),
     List {
         ordered: bool,
         start: usize,
@@ -439,7 +441,7 @@ fn lone_code(items: &mut [Item]) -> Option<Block> {
     let mut code = None;
     for (i, item) in items.iter().enumerate() {
         match item {
-            Item::Block(Block::Code(..) | Block::Diagram(_)) if code.is_none() => code = Some(i),
+            Item::Block(Block::Code(..) | Block::Diagram(..)) if code.is_none() => code = Some(i),
             Item::Atom(Atom {
                 kind: AtomKind::Br | AtomKind::Empty,
                 ..
@@ -794,12 +796,16 @@ impl<'a> Walker<'_> {
         items
     }
 
-    fn diagram_source(&self, src: &str) -> Option<String> {
-        let source = refs::attachment_id(src)
+    /// The language and source of a diagram image: an attachment listed in the sources, or a
+    /// legacy mermaid.ink image. A language no diagram can have (one that would not survive as
+    /// an info string, or `math`, whose block is a formula) leaves the image an image.
+    fn diagram_source(&self, src: &str) -> Option<(String, String)> {
+        let DiagramSource { language, source } = refs::attachment_id(src)
             .and_then(|id| self.sources.get(&id).cloned())
-            .or_else(|| mermaid::decode_mermaid_ink(src))?;
+            .or_else(|| mermaid::decode_mermaid_ink(src).map(DiagramSource::mermaid))?;
         let source = mermaid::normalize(&source);
-        (!source.is_empty()).then_some(source)
+        (!source.is_empty() && diagram::is_diagram_language(&language))
+            .then_some((language, source))
     }
 
     fn image(&mut self, el: ElementRef<'a>, ctx: &Ctx, out: &mut Vec<Item>) {
@@ -807,9 +813,9 @@ impl<'a> Walker<'_> {
         let src = url_of(element.attr("src").unwrap_or(""));
         if !ctx.cell
             && ctx.style.link.is_none()
-            && let Some(source) = self.diagram_source(&src)
+            && let Some((language, source)) = self.diagram_source(&src)
         {
-            out.push(Item::Block(Block::Diagram(source)));
+            out.push(Item::Block(Block::Diagram(language, source)));
             return;
         }
         let alt = raw::collapse(element.attr("alt").unwrap_or(""));
@@ -1508,7 +1514,7 @@ fn flatten(items: Vec<Item>) -> Vec<Item> {
                     Block::Quote(_, c) | Block::Alert(_, _, c) | Block::RawWrap(_, c) => {
                         vec![flatten(c.items)]
                     }
-                    Block::Code(_, text) | Block::Diagram(text) => text
+                    Block::Code(_, text) | Block::Diagram(_, text) => text
                         .split('\n')
                         .map(|line| vec![atom(AtomKind::Text(line.to_owned()), &Style::default())])
                         .collect(),

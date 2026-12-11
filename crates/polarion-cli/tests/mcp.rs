@@ -1,8 +1,12 @@
 //! `polarion mcp` end to end: JSON-RPC lines on stdin against a mock SOAP server.
 
+// The diagram renderer of the renderer file tests: this test binary.
+#[path = "../../polarion-commands/tests/support/fake_renderer.rs"]
+mod fake_renderer;
+
 use std::collections::BTreeSet;
 use std::io::{BufRead, BufReader, Write};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::time::Duration;
 
@@ -39,6 +43,7 @@ const VARS: &[&str] = &[
     "POLARION_MCP_ALLOWED_ORIGINS",
     "POLARION_MCP_ALLOWED_HOSTS",
     "POLARION_SYNTAXES",
+    "POLARION_RENDERERS",
 ];
 
 fn envelope(header: &str, body: &str) -> String {
@@ -2136,6 +2141,284 @@ fn refused(args: &[String], env: &[(&str, &str)]) -> String {
     String::from_utf8(out.stderr).unwrap()
 }
 
+/// The renderer of the renderer file tests, when this binary is run as one; nothing otherwise.
+#[test]
+fn fake_renderer_entry() {
+    fake_renderer::entry();
+}
+
+/// A renderer file with `d2` (SVG; it prints on standard output, too) and `dot` (PNG), run by
+/// this test binary.
+fn renderer_file(dir: &Path) -> PathBuf {
+    use fake_renderer::{Io, table};
+    let file = dir.join("renderers.toml");
+    let toml = [
+        table("d2", "fake_renderer_entry", "file", Io::Files, &[], ""),
+        table(
+            "dot",
+            "fake_renderer_entry",
+            "png",
+            Io::Output,
+            &[],
+            "format = \"png\"",
+        ),
+    ]
+    .concat();
+    std::fs::write(&file, toml).unwrap();
+    file
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_instructions_name_the_configured_diagram_languages() {
+    let dir = TempDir::new("renderers-instructions");
+    let file = renderer_file(&dir.0);
+    let file = file.to_str().unwrap();
+    let instructions = |env: Vec<(&'static str, String)>| async move {
+        let env: Vec<(&str, &str)> = env.iter().map(|(k, v)| (*k, v.as_str())).collect();
+        let r = session(None, &env, &[]).await;
+        r[0]["result"]["instructions"].as_str().unwrap().to_owned()
+    };
+    let writes = instructions(vec![
+        ("POLARION_WRITE_PROJECTS", "P".into()),
+        ("POLARION_RENDERERS", file.into()),
+    ])
+    .await;
+    assert!(
+        writes.contains(
+            "which writing the Markdown back keeps. Code blocks of d2 (SVG), dot (PNG) become \
+             image attachments as well, rendered by programs of this server, and come back as \
+             code blocks."
+        ),
+        "{writes}"
+    );
+    let reads = instructions(vec![("POLARION_RENDERERS", file.into())]).await;
+    assert!(
+        reads.contains("Diagrams come back as code blocks (mermaid, d2, dot);"),
+        "{reads}"
+    );
+
+    // From the config file, relative to its folder; the variable wins over it.
+    let config = dir.0.join("polarion-mcp.toml");
+    std::fs::write(&config, "renderers = \"renderers.toml\"").unwrap();
+    let config = config.to_str().unwrap();
+    let from_config = instructions(vec![("POLARION_MCP_CONFIG", config.into())]).await;
+    assert!(from_config.contains("(mermaid, d2, dot)"), "{from_config}");
+    let other = TempDir::new("renderers-instructions-other");
+    std::fs::write(
+        other.0.join("renderers.toml"),
+        fake_renderer::table(
+            "plantuml",
+            "fake_renderer_entry",
+            "svg",
+            fake_renderer::Io::Stdio,
+            &[],
+            "",
+        ),
+    )
+    .unwrap();
+    let env_wins = instructions(vec![
+        ("POLARION_MCP_CONFIG", config.into()),
+        (
+            "POLARION_RENDERERS",
+            other.0.join("renderers.toml").display().to_string(),
+        ),
+    ])
+    .await;
+    assert!(env_wins.contains("(mermaid, plantuml)"), "{env_wins}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn renderers_write_nothing_but_the_protocol_to_standard_output() {
+    let dir = TempDir::new("renderers-write");
+    let file = renderer_file(&dir.0);
+    let item = format!(
+        r#"<getWorkItemByIdsWithFieldsResponse><getWorkItemByIdsWithFieldsReturn uri="{URI}Sandbox${{WorkItem}}SB-1"><id>SB-1</id>{{}}</getWorkItemByIdsWithFieldsReturn></getWorkItemByIdsWithFieldsResponse>"#
+    );
+    let name = polarion::polarion_markdown::DiagramKind::new(
+        "d2",
+        polarion::polarion_markdown::diagram::DiagramFormat::Svg,
+        "",
+    )
+    .unwrap()
+    .diagram("a -> b")
+    .file_name;
+    let server = server().await;
+    Mock::given(path(TRACKER))
+        .and(body_string_contains("getWorkItemByIdsWithFields>"))
+        .respond_with(xml(&item.replace("{}", "")))
+        .up_to_n_times(1)
+        .with_priority(1)
+        .expect(1)
+        .mount(&server)
+        .await;
+    Mock::given(path(TRACKER))
+        .and(body_string_contains("getWorkItemByIdsWithFields>"))
+        .respond_with(xml(&item.replace(
+            "{}",
+            &format!("<attachments><Attachment><fileName>{name}</fileName><id>1-{name}</id></Attachment></attachments>"),
+        )))
+        .with_priority(2)
+        .expect(1)
+        .mount(&server)
+        .await;
+    mock(
+        &server,
+        &[
+            "createAttachment>",
+            &format!("fileName>{name}<"),
+            "title>d2 diagram<",
+        ],
+        "<createAttachmentResponse/>",
+    )
+    .await;
+    mock(
+        &server,
+        &["updateWorkItem>", &format!("workitemimg:1-{name}")],
+        "<updateWorkItemResponse/>",
+    )
+    .await;
+    // Every line of standard output must be a JSON-RPC message (`session` parses them all),
+    // though the renderer printed on its own.
+    let r = session(
+        Some(&server),
+        &[
+            ("POLARION_WRITE_PROJECTS", "Sandbox"),
+            ("POLARION_MCP_REQUIRE_GUIDES", "none"),
+            ("POLARION_RENDERERS", file.to_str().unwrap()),
+        ],
+        &[call(
+            "set_work_item_description_markdown",
+            json!({"item": "Sandbox/SB-1", "markdown": "```d2\na -> b\n```"}),
+        )],
+    )
+    .await;
+    let (text, error) = tool_text(&r[1]);
+    assert!(!error, "{text}");
+    let update: Value = serde_json::from_str(&text).unwrap();
+    assert_eq!(
+        update["diagrams"],
+        json!([{"fileName": name, "language": "d2", "attachment": format!("1-{name}"), "uploaded": true}])
+    );
+}
+
+#[test]
+fn a_renderer_file_that_does_not_load_stops_the_server() {
+    let dir = TempDir::new("renderers-bad");
+    let bad = dir.0.join("bad.toml");
+    std::fs::write(&bad, "[renderers.d2]\ncommand = 'x'\ncolour = 1\n").unwrap();
+    let config = dir.0.join("polarion-mcp.toml");
+    std::fs::write(&config, "renderers = \"missing.toml\"").unwrap();
+    for (args, env, file, why) in [
+        (
+            vec![],
+            vec![("POLARION_RENDERERS", bad.to_str().unwrap())],
+            bad.clone(),
+            "unknown field `colour`",
+        ),
+        (
+            vec!["--renderers".to_owned(), bad.display().to_string()],
+            vec![],
+            bad.clone(),
+            "unknown field `colour`",
+        ),
+        (
+            vec![],
+            vec![("POLARION_MCP_CONFIG", config.to_str().unwrap())],
+            std::path::absolute(dir.0.join("missing.toml")).unwrap(),
+            "",
+        ),
+    ] {
+        let mut cmd = std::process::Command::new(env!("CARGO_BIN_EXE_polarion"));
+        cmd.arg("mcp");
+        for var in VARS {
+            cmd.env_remove(var);
+        }
+        let out = cmd
+            .args(&args)
+            .envs(env.iter().copied())
+            .stdin(Stdio::null())
+            .output()
+            .unwrap();
+        assert_eq!(out.status.code(), Some(1), "{args:?} {env:?}");
+        // Nothing reaches the client: not even an answer to `initialize`.
+        assert!(out.stdout.is_empty(), "{:?}", out.stdout);
+        let stderr = String::from_utf8(out.stderr).unwrap();
+        assert!(
+            stderr.starts_with(&format!("polarion mcp: renderer file {}: ", file.display()))
+                && stderr.contains(why),
+            "{stderr}"
+        );
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn renderers_are_refused_where_clients_write_files() {
+    let exchange = TempDir::new("renderers-exchange");
+    let outside = TempDir::new("renderers-outside");
+    // A renderer file in the exchange folder.
+    let planted = renderer_file(&exchange.0);
+    let stderr = refused(
+        &[],
+        &[
+            ("POLARION_MCP_FILES", exchange.path()),
+            ("POLARION_RENDERERS", planted.to_str().unwrap()),
+        ],
+    );
+    assert!(
+        stderr.contains("the file")
+            && stderr.contains("is inside the exchange folder POLARION_MCP_FILES"),
+        "{stderr}"
+    );
+    // A program there.
+    #[cfg(windows)]
+    let program = {
+        let program = exchange.0.join("renderer.cmd");
+        std::fs::write(&program, "@echo off\r\n").unwrap();
+        program
+    };
+    #[cfg(not(windows))]
+    let program = {
+        use std::os::unix::fs::PermissionsExt as _;
+        let program = exchange.0.join("renderer.sh");
+        std::fs::write(&program, "#!/bin/sh\n").unwrap();
+        std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
+        program
+    };
+    let file = outside.0.join("renderers.toml");
+    std::fs::write(
+        &file,
+        format!("[renderers.d2]\ncommand = '{}'\n", program.display()),
+    )
+    .unwrap();
+    let stderr = refused(
+        &[],
+        &[
+            ("POLARION_MCP_FILES", exchange.path()),
+            ("POLARION_RENDERERS", file.to_str().unwrap()),
+        ],
+    );
+    assert!(
+        stderr.contains("the program") && stderr.contains("is inside the exchange folder"),
+        "{stderr}"
+    );
+    // Elsewhere, both are fine.
+    let ok = renderer_file(&outside.0);
+    let r = session(
+        None,
+        &[
+            ("POLARION_MCP_FILES", exchange.path()),
+            ("POLARION_RENDERERS", ok.to_str().unwrap()),
+        ],
+        &[],
+    )
+    .await;
+    let instructions = r[0]["result"]["instructions"].as_str().unwrap();
+    assert!(
+        instructions.contains("(mermaid, d2, dot)"),
+        "{instructions}"
+    );
+}
+
 #[test]
 fn a_bad_config_stops_the_server() {
     let dir = TempDir::new("config-bad");
@@ -2238,13 +2521,30 @@ async fn results_come_with_output_schemas() {
 #[tokio::test(flavor = "multi_thread")]
 async fn requests_are_answered_while_a_diagram_renders() {
     for curated in [true, false] {
-        answered_while_rendering(curated).await;
+        answered_while_rendering(curated, None).await;
     }
+    // A renderer of the renderer file, which waits for its program.
+    let dir = TempDir::new("renderers-slow");
+    let file = dir.0.join("renderers.toml");
+    std::fs::write(
+        &file,
+        fake_renderer::table(
+            "d2",
+            "fake_renderer_entry",
+            "sleep",
+            fake_renderer::Io::Output,
+            &[(fake_renderer::SLEEP_MS, "1500")],
+            "",
+        ),
+    )
+    .unwrap();
+    answered_while_rendering(true, Some(&file)).await;
 }
 
 /// [`requests_are_answered_while_a_diagram_renders`], the write through
-/// `set_work_item_description_markdown` (listed with writes enabled) or `polarion_call`.
-async fn answered_while_rendering(curated: bool) {
+/// `set_work_item_description_markdown` (listed with writes enabled) or `polarion_call`; a
+/// mermaid diagram, or with a renderer file a `d2` one.
+async fn answered_while_rendering(curated: bool, renderers: Option<&Path>) {
     use std::time::Instant;
 
     let server = server().await;
@@ -2262,12 +2562,18 @@ async fn answered_while_rendering(curated: bool) {
     for i in 0..299 {
         diagram += &format!("    N{} --> N{}\n", i % 97, (i * 7 + 13) % 97 + 97);
     }
-    let markdown = format!("```mermaid\n{diagram}```\n");
+    let markdown = match renderers {
+        None => format!("```mermaid\n{diagram}```\n"),
+        Some(_) => "```d2\na -> b\n```\n".to_owned(),
+    };
 
     let mut cmd = std::process::Command::new(env!("CARGO_BIN_EXE_polarion"));
     cmd.arg("mcp");
     for var in VARS {
         cmd.env_remove(var);
+    }
+    if let Some(renderers) = renderers {
+        cmd.env("POLARION_RENDERERS", renderers);
     }
     cmd.env("POLARION_URL", format!("{}/polarion", server.uri()))
         .env("POLARION_TOKEN", "t")
@@ -2347,6 +2653,9 @@ async fn answered_while_rendering(curated: bool) {
         response["result"]["isError"], true,
         "curated: {curated}: {response}"
     );
+    // Rendered, then the upload failed (it is not mocked).
+    let text = response["result"]["content"][0]["text"].as_str().unwrap();
+    assert!(!text.contains("could not be rendered"), "{text}");
     let (ping, _) = &answered[&2];
     let (ping, write) = (
         ping.saturating_duration_since(pinged),

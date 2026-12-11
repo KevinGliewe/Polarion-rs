@@ -655,7 +655,7 @@ impl<'a> Builder<'a, '_> {
                 out.push(alert);
             }
             LBlock::Code(lang, text) => out.push(self.code_block(lang, text)),
-            LBlock::Diagram(source) => out.push(self.code_block("mermaid", source)),
+            LBlock::Diagram(language, source) => out.push(self.code_block(language, source)),
             LBlock::List {
                 ordered,
                 start,

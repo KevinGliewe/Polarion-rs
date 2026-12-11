@@ -1,17 +1,23 @@
 //! Work item descriptions as Markdown: the write guard, the diagram attachments (rendered,
-//! uploaded, reused, deleted), reading diagrams back, and the requests each call sends.
+//! uploaded, reused, deleted; mermaid's and those of kinds, rendered by an in-test
+//! `FakeRenderer`), reading diagrams back, and the requests each call sends.
 
 mod common;
 
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as BASE64;
 use common::*;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+use polarion::polarion_markdown::diagram::{self, DiagramFormat, png};
 use polarion::polarion_markdown::{
-    self as md, DiagramSources, RawHtml, ToHtmlOptions, ToMarkdownOptions, WorkItemIds, mermaid,
+    self as md, DiagramKind, DiagramKinds, DiagramSource, DiagramSources, RawHtml, ToHtmlOptions,
+    ToMarkdownOptions, WorkItemIds, mermaid,
 };
 use polarion::{
-    Auth, DiagramAttachment, Error, ItemRef, MarkdownReadOptions, MarkdownUpdate,
-    MarkdownWriteOptions, Polarion,
+    Auth, DiagramAttachment, DiagramRenderer, Error, ItemRef, MarkdownReadOptions, MarkdownUpdate,
+    MarkdownWriteOptions, Polarion, RenderError, RenderLimits, Renderers,
 };
 use serde_json::json;
 use wiremock::matchers::{body_string_contains, path};
@@ -73,12 +79,26 @@ fn unescape(s: &str) -> String {
 }
 
 /// The answer to a read (`operation`: `getWorkItemByIdsWithFields`, ...) of the work item, with a
-/// description (`(type, content)`) and attachments (`(id, file name)`).
+/// description (`(type, content)`) and attachments (`(id, file name)`, titled `t`).
 fn answer(
     operation: &str,
     item: &ItemRef,
     description: Option<(&str, &str)>,
     attachments: &[(&str, &str)],
+) -> String {
+    let titled: Vec<(&str, &str, &str)> = attachments
+        .iter()
+        .map(|&(id, file_name)| (id, file_name, "t"))
+        .collect();
+    titled_answer(operation, item, description, &titled)
+}
+
+/// [`answer`] with attachments `(id, file name, title)`.
+fn titled_answer(
+    operation: &str,
+    item: &ItemRef,
+    description: Option<(&str, &str)>,
+    attachments: &[(&str, &str, &str)],
 ) -> String {
     let mut fields = String::new();
     if let Some(id) = &item.id {
@@ -92,11 +112,12 @@ fn answer(
     }
     if !attachments.is_empty() {
         fields += "<attachments>";
-        for (id, file_name) in attachments {
+        for (id, file_name, title) in attachments {
             fields += &format!(
-                "<Attachment><fileName>{}</fileName><id>{}</id><title>t</title></Attachment>",
+                "<Attachment><fileName>{}</fileName><id>{}</id><title>{}</title></Attachment>",
                 escape(file_name),
-                escape(id)
+                escape(id),
+                escape(title)
             );
         }
         fields += "</attachments>";
@@ -141,7 +162,7 @@ async fn attachment(server: &MockServer, id: &str, response: ResponseTemplate) {
         .await;
 }
 
-fn content(data: &str) -> ResponseTemplate {
+fn content(data: impl AsRef<[u8]>) -> ResponseTemplate {
     xml(&format!(
         "<getAttachmentResponse><getAttachmentReturn>{}</getAttachmentReturn></getAttachmentResponse>",
         BASE64.encode(data)
@@ -251,9 +272,11 @@ fn refused(result: polarion::Result<MarkdownUpdate>, project: Option<&str>) {
     }
 }
 
+/// The result of a diagram; the language is the one of its file name.
 fn diagram(file_name: &str, attachment: Option<&str>, uploaded: bool) -> DiagramAttachment {
     DiagramAttachment {
         file_name: file_name.to_owned(),
+        language: file_name[..file_name.rfind('-').unwrap()].to_owned(),
         attachment: attachment.map(str::to_owned),
         uploaded,
     }
@@ -336,7 +359,7 @@ async fn a_new_diagram_is_rendered_uploaded_and_shown() {
     );
     assert_eq!(
         serde_json::to_value(&update).unwrap(),
-        json!({"updated": true, "diagrams": [{"fileName": FILE, "attachment": id, "uploaded": true}]})
+        json!({"updated": true, "diagrams": [{"fileName": FILE, "language": "mermaid", "attachment": id, "uploaded": true}]})
     );
     assert_eq!(
         operations(&server).await,
@@ -683,7 +706,7 @@ async fn an_existing_diagram_attachment_is_reused() {
     );
     assert_eq!(
         serde_json::to_value(&update).unwrap(),
-        json!({"updated": true, "diagrams": [{"fileName": FILE, "attachment": id}]})
+        json!({"updated": true, "diagrams": [{"fileName": FILE, "language": "mermaid", "attachment": id}]})
     );
     assert_eq!(
         operations(&server).await,
@@ -1082,7 +1105,7 @@ async fn an_unchanged_description_is_not_written() {
     );
     assert_eq!(
         serde_json::to_value(&update).unwrap(),
-        json!({"updated": false, "diagrams": [{"fileName": FILE, "attachment": id}]})
+        json!({"updated": false, "diagrams": [{"fileName": FILE, "language": "mermaid", "attachment": id}]})
     );
     assert_eq!(operations(&server).await, ["getWorkItemByIdsWithFields"]);
 }
@@ -1195,7 +1218,7 @@ async fn diagrams_are_read_back_from_their_svg() {
     attachment(
         &server,
         &with_source,
-        content(&mermaid::embed_source(SVG, SIMPLE)),
+        content(mermaid::embed_source(SVG, SIMPLE)),
     )
     .await;
     attachment(&server, &failing, fault("unknown operation")).await;
@@ -1229,7 +1252,7 @@ async fn diagrams_are_read_back_from_their_svg() {
         raw_html: RawHtml::Keep,
         work_items: WorkItemIds::Prefixes(vec!["SB".into()]),
     };
-    let sources = DiagramSources::from([(with_source.clone(), SIMPLE.to_owned())]);
+    let sources = DiagramSources::from([(with_source.clone(), DiagramSource::mermaid(SIMPLE))]);
     assert_eq!(
         markdown,
         md::to_markdown_with_diagrams(&html, &options, &sources)
@@ -1272,6 +1295,7 @@ async fn read_options_are_passed_on() {
     let options = MarkdownReadOptions {
         raw_html: RawHtml::Drop,
         work_items: Some(WorkItemIds::Off),
+        ..MarkdownReadOptions::default()
     };
     let markdown = reader(&server)
         .items()
@@ -1509,7 +1533,7 @@ async fn another_work_items_diagram_is_not_this_ones() {
     attachment(
         &server,
         &own_old,
-        content(&mermaid::embed_source(SVG, "graph LR\n    X-->Y")),
+        content(mermaid::embed_source(SVG, "graph LR\n    X-->Y")),
     )
     .await;
     let markdown = reader(&server)
@@ -1536,6 +1560,8 @@ fn the_futures_are_send() {
     send(&items.description_markdown(&item, &MarkdownReadOptions::default()));
     send(&items.set_description_markdown(&item, "x", &options));
     send(&items.append_description_markdown(&item, "x", &options));
+    let hooks = with_renderer(FakeRenderer::new(|_, s| Ok(fake_svg(s))));
+    send(&items.set_description_markdown(&item, "x", &hooks));
 }
 
 // ------------------------------------------------------------------ images
@@ -1823,4 +1849,818 @@ async fn a_description_is_exported_with_its_images() {
             "https://example.com/x.png"
         ]
     );
+}
+
+// ------------------------------------------------------------------ renderers
+
+/// What [`FakeRenderer`] returns for a kind and a source.
+type RenderFn = dyn Fn(&DiagramKind, &str) -> Result<Vec<u8>, RenderError> + Send + Sync;
+
+/// A [`DiagramRenderer`] in the test, no process: it records each call (language, source and
+/// the time left until the deadline) and answers with its function.
+struct FakeRenderer {
+    render: Box<RenderFn>,
+    calls: Mutex<Vec<(String, String, Duration)>>,
+}
+
+impl std::fmt::Debug for FakeRenderer {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("FakeRenderer")
+    }
+}
+
+impl FakeRenderer {
+    fn new(
+        render: impl Fn(&DiagramKind, &str) -> Result<Vec<u8>, RenderError> + Send + Sync + 'static,
+    ) -> Arc<FakeRenderer> {
+        Arc::new(FakeRenderer {
+            render: Box::new(render),
+            calls: Mutex::default(),
+        })
+    }
+
+    /// An SVG for a `d2` kind, a PNG for a `dot` kind.
+    fn images() -> Arc<FakeRenderer> {
+        FakeRenderer::new(|kind, source| match kind.format() {
+            DiagramFormat::Svg => Ok(fake_svg(source)),
+            DiagramFormat::Png => Ok(fake_png(3, 2)),
+        })
+    }
+
+    /// The languages and sources rendered, in order.
+    fn rendered(&self) -> Vec<(String, String)> {
+        let calls = self.calls.lock().unwrap();
+        calls
+            .iter()
+            .map(|(l, s, _)| (l.clone(), s.clone()))
+            .collect()
+    }
+}
+
+impl DiagramRenderer for FakeRenderer {
+    fn render(
+        &self,
+        kind: &DiagramKind,
+        source: &str,
+        deadline: Instant,
+    ) -> Result<Vec<u8>, RenderError> {
+        self.calls.lock().unwrap().push((
+            kind.language().to_owned(),
+            source.to_owned(),
+            deadline.saturating_duration_since(Instant::now()),
+        ));
+        (self.render)(kind, source)
+    }
+}
+
+/// An SVG as a renderer could write it: an XML declaration, a comment, the source as text.
+fn fake_svg(source: &str) -> Vec<u8> {
+    format!(
+        r#"<?xml version="1.0"?><!-- fake --><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 10"><text>{}</text></svg>"#,
+        escape(source)
+    )
+    .into_bytes()
+}
+
+/// An SVG with what the sanitizer removes: script, an event handler, a remote link and fill,
+/// and a spoofed source element.
+fn evil_svg() -> Vec<u8> {
+    concat!(
+        r#"<svg xmlns="http://www.w3.org/2000/svg" onload="alert(1)">"#,
+        r#"<metadata><source xmlns="urn:polarion-rs:diagram" language="d2" version="1">spoofed</source></metadata>"#,
+        r#"<script>alert(2)</script><a href="https://evil.example/"><rect width="1" fill="url(https://evil.example/f)"/></a></svg>"#,
+    )
+    .as_bytes()
+    .to_vec()
+}
+
+/// A PNG of `width` × `height` pixels (the image data is not decoded), with its CRCs.
+fn fake_png(width: u32, height: u32) -> Vec<u8> {
+    fn chunk(kind: &[u8; 4], data: &[u8]) -> Vec<u8> {
+        let mut crc = 0xffff_ffff_u32;
+        for &byte in kind.iter().chain(data) {
+            crc ^= u32::from(byte);
+            for _ in 0..8 {
+                crc = if crc & 1 != 0 {
+                    0xedb8_8320 ^ (crc >> 1)
+                } else {
+                    crc >> 1
+                };
+            }
+        }
+        let mut out = (data.len() as u32).to_be_bytes().to_vec();
+        out.extend_from_slice(kind);
+        out.extend_from_slice(data);
+        out.extend_from_slice(&(!crc).to_be_bytes());
+        out
+    }
+    let mut header = width.to_be_bytes().to_vec();
+    header.extend_from_slice(&height.to_be_bytes());
+    header.extend_from_slice(&[8, 6, 0, 0, 0]);
+    [
+        png::SIGNATURE.to_vec(),
+        chunk(b"IHDR", &header),
+        chunk(b"IDAT", b"pixels"),
+        chunk(b"IEND", &[]),
+    ]
+    .concat()
+}
+
+/// `d2`: SVG, titled `D2 diagram`.
+fn d2() -> DiagramKind {
+    DiagramKind::new("d2", DiagramFormat::Svg, "1")
+        .unwrap()
+        .with_title("D2 diagram")
+        .unwrap()
+}
+
+/// `dot`: PNG, the default title (`dot diagram`).
+fn dot() -> DiagramKind {
+    DiagramKind::new("dot", DiagramFormat::Png, "").unwrap()
+}
+
+fn kinds() -> DiagramKinds {
+    [d2(), dot()].into_iter().collect()
+}
+
+fn with_renderer(renderer: Arc<FakeRenderer>) -> MarkdownWriteOptions {
+    MarkdownWriteOptions {
+        diagrams: Renderers::new(kinds(), renderer),
+        ..set_options()
+    }
+}
+
+fn with_limits(renderer: Arc<FakeRenderer>, limits: RenderLimits) -> MarkdownWriteOptions {
+    let mut options = with_renderer(renderer);
+    options.diagrams.limits = limits;
+    options
+}
+
+fn block(language: &str, source: &str) -> String {
+    format!("```{language}\n{source}\n```\n")
+}
+
+fn file_of(kind: &DiagramKind, source: &str) -> String {
+    kind.diagram(source).file_name
+}
+
+const D2: &str = "a -> b: <x>";
+const DOT: &str = "digraph { a -> b }";
+
+#[tokio::test]
+async fn a_refused_write_renders_nothing() {
+    let server = session_server().await;
+    let renderer = FakeRenderer::images();
+    let options = with_renderer(renderer.clone());
+    let result = reader(&server)
+        .items()
+        .set_description_markdown(&sandbox("SB-1"), &block("d2", D2), &options)
+        .await;
+    refused(result, Some("Sandbox"));
+    assert!(renderer.rendered().is_empty());
+    assert!(server.received_requests().await.unwrap().is_empty());
+}
+
+/// Mermaid, an SVG kind and a PNG kind in one write: each rendered by its renderer, checked,
+/// with its source embedded, uploaded under its kind's title, then shown.
+#[tokio::test]
+async fn diagrams_of_kinds_are_rendered_checked_uploaded_and_shown() {
+    let server = session_server().await;
+    let item = sandbox("SB-1");
+    let (d2_file, dot_file) = (file_of(&d2(), D2), file_of(&dot(), DOT));
+    let evil = "evil -> svg";
+    let evil_file = file_of(&d2(), evil);
+    let ids = [
+        format!("1-{FILE}"),
+        format!("2-{d2_file}"),
+        format!("3-{dot_file}"),
+        format!("4-{evil_file}"),
+    ];
+    read(&server, 1, work_item(&item, None, &[])).await;
+    let listed: Vec<(&str, &str)> = ids
+        .iter()
+        .map(|id| (id.as_str(), md::attachment_file_name(id)))
+        .collect();
+    read(&server, 2, work_item(&item, None, &listed)).await;
+    Mock::given(path(TRACKER))
+        .and(body_string_contains("createAttachment>"))
+        .respond_with(xml("<createAttachmentResponse/>"))
+        .expect(4)
+        .mount(&server)
+        .await;
+    expect(
+        &server,
+        TRACKER,
+        &["updateWorkItem>"],
+        "<updateWorkItemResponse/>",
+    )
+    .await;
+
+    let renderer = FakeRenderer::new(move |kind, source| match kind.format() {
+        DiagramFormat::Svg if source == evil => Ok(evil_svg()),
+        DiagramFormat::Svg => Ok(fake_svg(source)),
+        DiagramFormat::Png => Ok(fake_png(3, 2)),
+    });
+    // The fence name is matched ignoring case; the source is normalized.
+    let markdown = format!(
+        "{}\n{}\n{}\n{}",
+        fence(SIMPLE),
+        block("D2", &format!("{D2}  \n")),
+        block("dot", DOT),
+        block("d2", evil)
+    );
+    let update = writer(&server)
+        .items()
+        .set_description_markdown(&item, &markdown, &with_renderer(renderer.clone()))
+        .await
+        .unwrap();
+
+    assert_eq!(
+        renderer.rendered(),
+        [("d2", D2), ("dot", DOT), ("d2", evil)].map(|(l, s)| (l.to_owned(), s.to_owned()))
+    );
+    for (_, _, left) in renderer.calls.lock().unwrap().iter() {
+        assert!(
+            *left <= Duration::from_secs(60) && !left.is_zero(),
+            "{left:?}"
+        );
+    }
+    assert_eq!(
+        update,
+        MarkdownUpdate {
+            updated: true,
+            diagrams: vec![
+                diagram(FILE, Some(&ids[0]), true),
+                diagram(&d2_file, Some(&ids[1]), true),
+                diagram(&dot_file, Some(&ids[2]), true),
+                diagram(&evil_file, Some(&ids[3]), true),
+            ],
+            ..MarkdownUpdate::default()
+        }
+    );
+    assert_eq!(
+        serde_json::to_value(&update.diagrams[2]).unwrap(),
+        json!({"fileName": dot_file, "language": "dot", "attachment": ids[2], "uploaded": true})
+    );
+    assert!(dot_file.ends_with(".png") && d2_file.starts_with("d2-"));
+
+    let created = bodies(&server, "createAttachment").await;
+    let uploaded: Vec<(String, String, Vec<u8>)> = created
+        .iter()
+        .map(|body| {
+            (
+                element(body, "trackeri:fileName"),
+                element(body, "trackeri:title"),
+                BASE64.decode(element(body, "trackeri:data")).unwrap(),
+            )
+        })
+        .collect();
+    let names: Vec<(&str, &str)> = uploaded
+        .iter()
+        .map(|(f, t, _)| (f.as_str(), t.as_str()))
+        .collect();
+    assert_eq!(
+        names,
+        [
+            (FILE, "Mermaid diagram"),
+            (d2_file.as_str(), "D2 diagram"),
+            (dot_file.as_str(), "dot diagram"),
+            (evil_file.as_str(), "D2 diagram"),
+        ]
+    );
+    // The SVG: sanitized (the declaration and comment gone), the source embedded, well-formed.
+    let svg = String::from_utf8(uploaded[1].2.clone()).unwrap();
+    assert!(svg.starts_with("<svg ") && !svg.contains("fake"), "{svg}");
+    assert_eq!(
+        diagram::source_of_attachment(svg.as_bytes()),
+        Some(DiagramSource::new("d2", D2))
+    );
+    assert_eq!(diagram::check_well_formed(&svg), Ok(()));
+    // The PNG: the renderer's, with the source in an iTXt chunk.
+    let png_data = &uploaded[2].2;
+    assert_eq!(
+        png::source_of(png_data),
+        Some(DiagramSource::new("dot", DOT))
+    );
+    assert_eq!(png::strip_source(png_data).unwrap(), fake_png(3, 2));
+    // What the renderer smuggled in is gone; the source is ours.
+    let cleaned = String::from_utf8(uploaded[3].2.clone()).unwrap();
+    for gone in ["alert", "onload", "evil.example", "spoofed", "<script"] {
+        assert!(!cleaned.contains(gone), "{gone}: {cleaned}");
+    }
+    assert_eq!(
+        diagram::source_of_attachment(cleaned.as_bytes()),
+        Some(DiagramSource::new("d2", evil))
+    );
+
+    // Several uploads: one transaction in a session of its own, then the update.
+    assert_eq!(
+        operations(&server).await,
+        [
+            "getWorkItemByIdsWithFields",
+            "beginTransaction",
+            "createAttachment",
+            "createAttachment",
+            "createAttachment",
+            "createAttachment",
+            "endTransaction",
+            "endSession",
+            "getWorkItemByIdsWithFields",
+            "updateWorkItem"
+        ]
+    );
+    assert_eq!(
+        written(&server, &item).await,
+        ids.iter()
+            .map(|id| diagram_img(id))
+            .collect::<Vec<_>>()
+            .join("<br/><br/>")
+    );
+}
+
+/// Every diagram is rendered before the first upload: one that fails stops the write before
+/// anything is sent, unless `allow_unrendered` writes it as a code block.
+#[tokio::test]
+async fn a_failed_render_fails_the_write_before_any_upload() {
+    let item = sandbox("SB-1");
+    let bad = "this fails";
+    let renderer = || {
+        FakeRenderer::new(move |_, source| {
+            if source == bad {
+                Err(RenderError::Timeout(
+                    "the renderer did not finish within 20 s".into(),
+                ))
+            } else {
+                Ok(fake_svg(source))
+            }
+        })
+    };
+    // The failing diagram comes second: the first is rendered, but not uploaded.
+    let markdown = format!("{}\n{}", block("d2", D2), block("d2", bad));
+
+    let server = session_server().await;
+    read(&server, 1, work_item(&item, None, &[])).await;
+    let failing = renderer();
+    let err = writer(&server)
+        .items()
+        .set_description_markdown(&item, &markdown, &with_renderer(failing.clone()))
+        .await
+        .unwrap_err();
+    match &err {
+        Error::Invalid(message) => assert_eq!(
+            message,
+            "d2 diagram (this fails) could not be rendered: the renderer did not finish within \
+             20 s; allow-unrendered writes it as a code block"
+        ),
+        other => panic!("{other:?}"),
+    }
+    assert_eq!(failing.rendered().len(), 2);
+    assert_eq!(operations(&server).await, ["getWorkItemByIdsWithFields"]);
+
+    // Allowed: a code block, with a warning.
+    let server = session_server().await;
+    let d2_file = file_of(&d2(), D2);
+    let id = format!("1-{d2_file}");
+    read(&server, 1, work_item(&item, None, &[])).await;
+    read(&server, 2, work_item(&item, None, &[(&id, &d2_file)])).await;
+    expect(
+        &server,
+        TRACKER,
+        &["createAttachment>", &format!("fileName>{d2_file}<")],
+        "<createAttachmentResponse/>",
+    )
+    .await;
+    expect(
+        &server,
+        TRACKER,
+        &["updateWorkItem>"],
+        "<updateWorkItemResponse/>",
+    )
+    .await;
+    let options = MarkdownWriteOptions {
+        allow_unrendered: true,
+        ..with_renderer(renderer())
+    };
+    let update = writer(&server)
+        .items()
+        .set_description_markdown(&item, &markdown, &options)
+        .await
+        .unwrap();
+    assert_eq!(
+        update.diagrams,
+        [
+            diagram(&d2_file, Some(&id), true),
+            diagram(&file_of(&d2(), bad), None, false)
+        ]
+    );
+    assert_eq!(
+        update.warnings,
+        [
+            "d2 diagram (this fails) could not be rendered and is written as a code block: the \
+          renderer did not finish within 20 s"
+        ]
+    );
+    let html = written(&server, &item).await;
+    assert!(
+        html.starts_with(&diagram_img(&id)) && html.contains("language-d2") && html.contains(bad),
+        "{html}"
+    );
+}
+
+/// The limits of a write: how many diagrams it renders and how long they may take.
+#[tokio::test]
+async fn renders_stop_at_the_limits_of_a_write() {
+    let item = sandbox("SB-1");
+    let (first, second) = ("x -> y", "y -> z");
+    let markdown = format!("{}\n{}", block("d2", first), block("d2", second));
+    let first_file = file_of(&d2(), first);
+    let id = format!("1-{first_file}");
+
+    // At most one diagram; or a renderer slower than the time budget: the first is rendered,
+    // the second is not.
+    let slow = || {
+        FakeRenderer::new(|_, source| {
+            std::thread::sleep(Duration::from_millis(30));
+            Ok(fake_svg(source))
+        })
+    };
+    for (renderer, limits, why) in [
+        (
+            FakeRenderer::images(),
+            RenderLimits {
+                max_diagrams: 1,
+                ..RenderLimits::default()
+            },
+            "a write renders at most 1 diagrams",
+        ),
+        (
+            slow(),
+            RenderLimits {
+                per_write: Duration::from_millis(10),
+                ..RenderLimits::default()
+            },
+            "the diagrams of a write may take at most 0.01 s to render in all",
+        ),
+    ] {
+        let server = session_server().await;
+        read(&server, 1, work_item(&item, None, &[])).await;
+        read(&server, 2, work_item(&item, None, &[(&id, &first_file)])).await;
+        expect(
+            &server,
+            TRACKER,
+            &["createAttachment>"],
+            "<createAttachmentResponse/>",
+        )
+        .await;
+        expect(
+            &server,
+            TRACKER,
+            &["updateWorkItem>"],
+            "<updateWorkItemResponse/>",
+        )
+        .await;
+        let options = MarkdownWriteOptions {
+            allow_unrendered: true,
+            ..with_limits(renderer.clone(), limits)
+        };
+        let update = writer(&server)
+            .items()
+            .set_description_markdown(&item, &markdown, &options)
+            .await
+            .unwrap();
+        assert_eq!(renderer.rendered(), [("d2".to_owned(), first.to_owned())]);
+        assert_eq!(
+            update.diagrams,
+            [
+                diagram(&first_file, Some(&id), true),
+                diagram(&file_of(&d2(), second), None, false)
+            ]
+        );
+        assert_eq!(
+            update.warnings,
+            [format!(
+                "d2 diagram ({second}) could not be rendered and is written as a code block: {why}"
+            )]
+        );
+    }
+
+    // No time at all: nothing is rendered, and without `allow_unrendered` nothing written.
+    let server = session_server().await;
+    read(&server, 1, work_item(&item, None, &[])).await;
+    let renderer = FakeRenderer::images();
+    let none = RenderLimits {
+        per_write: Duration::ZERO,
+        ..RenderLimits::default()
+    };
+    let err = writer(&server)
+        .items()
+        .set_description_markdown(&item, &markdown, &with_limits(renderer.clone(), none))
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(&err, Error::Invalid(m) if m.contains("at most 0 s")),
+        "{err:?}"
+    );
+    assert!(renderer.rendered().is_empty());
+    assert_eq!(operations(&server).await, ["getWorkItemByIdsWithFields"]);
+}
+
+/// A kind's attachment is reused only when it has the kind's title: an upload that merely has
+/// such a name was neither rendered nor sanitized here.
+#[tokio::test]
+async fn a_kinds_attachment_is_reused_only_with_its_title() {
+    let item = sandbox("SB-1");
+    let d2_file = file_of(&d2(), D2);
+    let (planted, rendered) = (format!("1-{d2_file}"), format!("2-{d2_file}"));
+
+    // Its title: shown from it, nothing rendered.
+    let server = session_server().await;
+    read(
+        &server,
+        1,
+        titled_answer(
+            "getWorkItemByIdsWithFields",
+            &item,
+            None,
+            &[(&planted, &d2_file, "D2 diagram")],
+        ),
+    )
+    .await;
+    expect(
+        &server,
+        TRACKER,
+        &["updateWorkItem>"],
+        "<updateWorkItemResponse/>",
+    )
+    .await;
+    let renderer = FakeRenderer::images();
+    let update = writer(&server)
+        .items()
+        .set_description_markdown(&item, &block("d2", D2), &with_renderer(renderer.clone()))
+        .await
+        .unwrap();
+    assert_eq!(update.diagrams, [diagram(&d2_file, Some(&planted), false)]);
+    assert!(renderer.rendered().is_empty());
+    assert_eq!(written(&server, &item).await, diagram_img(&planted));
+
+    // Another title: rendered and uploaded; the planted one is neither shown nor deleted.
+    let server = session_server().await;
+    let planted_html = diagram_img(&planted);
+    read(
+        &server,
+        1,
+        titled_answer(
+            "getWorkItemByIdsWithFields",
+            &item,
+            Some(("text/html", &planted_html)),
+            &[(&planted, &d2_file, "someone's upload")],
+        ),
+    )
+    .await;
+    read(
+        &server,
+        2,
+        titled_answer(
+            "getWorkItemByIdsWithFields",
+            &item,
+            None,
+            &[
+                (&planted, &d2_file, "someone's upload"),
+                (&rendered, &d2_file, "D2 diagram"),
+            ],
+        ),
+    )
+    .await;
+    expect(
+        &server,
+        TRACKER,
+        &["createAttachment>"],
+        "<createAttachmentResponse/>",
+    )
+    .await;
+    expect(
+        &server,
+        TRACKER,
+        &["updateWorkItem>"],
+        "<updateWorkItemResponse/>",
+    )
+    .await;
+    let renderer = FakeRenderer::images();
+    let update = writer(&server)
+        .items()
+        .set_description_markdown(&item, &block("d2", D2), &with_renderer(renderer.clone()))
+        .await
+        .unwrap();
+    assert_eq!(update.diagrams, [diagram(&d2_file, Some(&rendered), true)]);
+    assert!(update.deleted.is_empty(), "{update:?}");
+    assert_eq!(renderer.rendered().len(), 1);
+    assert_eq!(
+        operations(&server).await,
+        [
+            "getWorkItemByIdsWithFields",
+            "createAttachment",
+            "getWorkItemByIdsWithFields",
+            "updateWorkItem"
+        ]
+    );
+    assert_eq!(written(&server, &item).await, diagram_img(&rendered));
+}
+
+/// A kind's attachments the old description showed are deleted when they have its title; with
+/// another title, or without the kind, they are left alone.
+#[tokio::test]
+async fn orphans_of_kinds_are_deleted_only_with_their_title() {
+    let item = sandbox("SB-1");
+    let (d2_old, d2_foreign, dot_old) = (
+        "3-d2-0123456789abcdef.svg",
+        "4-d2-1111111111111111.svg",
+        "5-dot-2222222222222222.png",
+    );
+    let html = [d2_old, d2_foreign, dot_old]
+        .map(diagram_img)
+        .join("<br/><br/>");
+    let listed = [
+        (d2_old, md::attachment_file_name(d2_old), "D2 diagram"),
+        (d2_foreign, md::attachment_file_name(d2_foreign), "t"),
+        (dot_old, md::attachment_file_name(dot_old), "dot diagram"),
+    ];
+    for (options, deleted) in [
+        (with_renderer(FakeRenderer::images()), vec![d2_old, dot_old]),
+        (set_options(), vec![]),
+    ] {
+        let server = session_server().await;
+        read(
+            &server,
+            1,
+            titled_answer(
+                "getWorkItemByIdsWithFields",
+                &item,
+                Some(("text/html", &html)),
+                &listed,
+            ),
+        )
+        .await;
+        expect(
+            &server,
+            TRACKER,
+            &["updateWorkItem>"],
+            "<updateWorkItemResponse/>",
+        )
+        .await;
+        for id in &deleted {
+            expect(
+                &server,
+                TRACKER,
+                &["deleteAttachment>", &format!("id>{id}<")],
+                "<deleteAttachmentResponse/>",
+            )
+            .await;
+        }
+        let update = writer(&server)
+            .items()
+            .set_description_markdown(&item, "New", &options)
+            .await
+            .unwrap();
+        assert_eq!(update.deleted, deleted);
+        assert_eq!(
+            bodies(&server, "deleteAttachment").await.len(),
+            deleted.len()
+        );
+    }
+}
+
+/// Reading: a kind's attachment becomes its fenced block again, from the SVG's or the PNG's
+/// source, when the embedded language is the one of its file name. Without the kinds, they
+/// stay images and are not fetched.
+#[tokio::test]
+async fn diagrams_of_kinds_are_read_back_with_their_language() {
+    let item = sandbox("SB-1");
+    let svg = String::from_utf8(fake_svg("x")).unwrap();
+    let d2_svg = diagram::embed_source(&svg, "d2", D2);
+    let dot_png = png::embed_source(&fake_png(1, 1), "dot", DOT).unwrap();
+    // Named as d2's, but its source says dot.
+    let mismatch = diagram::embed_source(&svg, "dot", DOT);
+    let (d2_id, dot_id, mismatch_id, mermaid_id) = (
+        format!("1-{}", file_of(&d2(), D2)),
+        format!("2-{}", file_of(&dot(), DOT)),
+        "3-d2-0123456789abcdef.svg".to_owned(),
+        format!("4-{FILE}"),
+    );
+    let ids = [&d2_id, &dot_id, &mismatch_id, &mermaid_id];
+    let html = ids.map(|id| diagram_img(id)).join("<br/><br/>");
+    let listed: Vec<(&str, &str)> = ids
+        .iter()
+        .map(|id| (id.as_str(), md::attachment_file_name(id)))
+        .collect();
+
+    let server = session_server().await;
+    read(
+        &server,
+        1,
+        work_item(&item, Some(("text/html", &html)), &listed),
+    )
+    .await;
+    attachment(&server, &d2_id, content(&d2_svg)).await;
+    attachment(&server, &dot_id, content(&dot_png)).await;
+    attachment(&server, &mismatch_id, content(&mismatch)).await;
+    attachment(
+        &server,
+        &mermaid_id,
+        content(mermaid::embed_source(SVG, SIMPLE)),
+    )
+    .await;
+    let options = MarkdownReadOptions {
+        diagrams: kinds(),
+        ..MarkdownReadOptions::default()
+    };
+    let markdown = reader(&server)
+        .items()
+        .description_markdown(&item, &options)
+        .await
+        .unwrap();
+    assert_eq!(
+        markdown,
+        format!(
+            "{}\n{}\n![](workitemimg:{mismatch_id} \"{}\")\n\n{}",
+            block("d2", D2),
+            block("dot", DOT),
+            md::attachment_file_name(&mismatch_id),
+            fence(SIMPLE).trim_end()
+        )
+    );
+
+    // Without the kinds only mermaid's is a diagram.
+    let server = session_server().await;
+    read(
+        &server,
+        1,
+        work_item(&item, Some(("text/html", &html)), &listed),
+    )
+    .await;
+    attachment(
+        &server,
+        &mermaid_id,
+        content(mermaid::embed_source(SVG, SIMPLE)),
+    )
+    .await;
+    let markdown = reader(&server)
+        .items()
+        .description_markdown(&item, &MarkdownReadOptions::default())
+        .await
+        .unwrap();
+    assert_eq!(
+        operations(&server).await,
+        ["getWorkItemByIdsWithFields", "getAttachment"]
+    );
+    for id in [&d2_id, &dot_id, &mismatch_id] {
+        assert!(
+            markdown.contains(&format!("workitemimg:{id}")),
+            "{markdown}"
+        );
+    }
+    assert!(markdown.contains("```mermaid"), "{markdown}");
+}
+
+/// Exporting: a kind's diagram is a fenced block, not an image file; without the kind, it is
+/// exported as an image.
+#[tokio::test]
+async fn exports_leave_out_the_diagrams_of_kinds() {
+    let item = sandbox("SB-1");
+    let d2_svg = diagram::embed_source(&String::from_utf8(fake_svg("x")).unwrap(), "d2", D2);
+    let id = format!("1-{}", file_of(&d2(), D2));
+    let html = diagram_img(&id);
+    for (kinds, images) in [(kinds(), 0), (DiagramKinds::new(), 1)] {
+        let server = session_server().await;
+        read(
+            &server,
+            1,
+            work_item(
+                &item,
+                Some(("text/html", &html)),
+                &[(&id, md::attachment_file_name(&id))],
+            ),
+        )
+        .await;
+        attachment(&server, &id, content(&d2_svg)).await;
+        let options = MarkdownReadOptions {
+            diagrams: kinds,
+            ..MarkdownReadOptions::default()
+        };
+        let export = reader(&server)
+            .items()
+            .description_markdown_export(&item, &options, "SB-1")
+            .await
+            .unwrap();
+        assert_eq!(export.images.len(), images, "{export:?}");
+        if images == 0 {
+            assert_eq!(export.markdown, block("d2", D2).trim_end());
+        } else {
+            assert_eq!(export.images[0].data, d2_svg.as_bytes());
+            assert!(
+                export.markdown.starts_with(&format!("![](SB-1/{id} ")),
+                "{}",
+                export.markdown
+            );
+        }
+    }
 }

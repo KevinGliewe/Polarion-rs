@@ -4,11 +4,15 @@ Work item descriptions are Polarion rich text: the inline-styled HTML of its ric
 read and write them as Markdown:
 
 - [`polarion-markdown`](../crates/polarion-markdown) converts, without I/O: Markdown to RTE HTML and back, mermaid
-  diagrams to SVG and back.
+  diagrams to SVG and back; for diagrams of other languages it names, sanitizes and embeds what an external
+  program rendered.
 - [`polarion/src/markdown.rs`](../crates/polarion/src/markdown.rs) (feature `markdown`) adds the requests:
   `WorkItems::description_markdown`, `set_description_markdown` and `append_description_markdown`, which keep each
-  mermaid diagram as an SVG attachment of the work item, and `description_markdown_export`, which also returns the
-  images a description shows.
+  diagram as an image attachment of the work item (mermaid's as SVG, those of the languages the caller configured
+  as SVG or PNG from its `DiagramRenderer`), and `description_markdown_export`, which also returns the images a
+  description shows.
+- [`polarion-commands/src/renderers.rs`](../crates/polarion-commands/src/renderers.rs) is the commands'
+  `DiagramRenderer`: the programs of a renderer file, run as processes.
 
 The commands `items.description-markdown`, `items.set-description-markdown`,
 `items.append-description-markdown` and `items.export-description` (and the MCP tool
@@ -26,6 +30,7 @@ flowchart LR
     hl["highlight.rs<br/>syntect (feature highlight)"] --> emit
     htmlrs["html.rs<br/>escaping, dangerous_url,<br/>sanitize_raw_html, xml_safe"] --> emit
     diag["DiagramAttachments<br/>file name → attachment id"] --> emit
+    kinds["DiagramKinds (ToHtmlOptions::diagrams)<br/>languages besides mermaid"] --> emit
     emit --> html["RTE HTML<br/>XML-safe, no p wrappers"]
 ```
 
@@ -59,8 +64,9 @@ flowchart LR
   (`data-inline="false"`). Task list items get ☐ / ☑. Alerts (`> [!NOTE]`, or a `:::note` directive) are styled
   blocks, and a directive of another name becomes a plain `<div>`. Footnotes follow a rule as `<sup>[n]</sup>`
   paragraphs, and a description list becomes bold terms with indented details.
-- A mermaid block whose file name is in `DiagramAttachments` becomes `<img src="workitemimg:ID">`; the others stay
-  `<pre class="language-mermaid">` code blocks.
+- A diagram block (mermaid, or a language of `ToHtmlOptions::diagrams`, see [Diagrams](#diagrams)) whose file name
+  is in `DiagramAttachments` becomes `<img src="workitemimg:ID" title="FILE NAME">`; the others stay code blocks,
+  `<pre class="language-…">`, highlighted unless they are mermaid's.
 - Nesting deeper than 64 levels is written as escaped text.
 
 | Markdown | Polarion HTML |
@@ -146,8 +152,9 @@ flowchart LR
 - **Code:** `pre` becomes a fenced code block. The language comes from a `language-x` or `lang-x` class, or from
   `data-lang`/`data-language`, on the `pre` or its `code`; highlighting spans are dropped. Older shapes read as
   code too: a monospace element with `<br>`s alone in an indent div, and a highlighter's wrapper div around a `pre`.
-- **Diagrams:** an image of an attachment listed in `DiagramSources`, or a mermaid.ink image, becomes a mermaid
-  block (```` ```mermaid ````), not inside a table cell or a link.
+- **Diagrams:** an image of an attachment listed in `DiagramSources` becomes a fenced block of the language stored
+  with its source (`DiagramSource`: ```` ```mermaid ````, ```` ```d2 ````, …), a mermaid.ink image a mermaid block;
+  not inside a table cell or a link.
 - **Self-check** (`check.rs`): the Markdown is parsed again and converted back (highlighting off) and compared with
   the HTML the built blocks stand for, 64 top-level blocks per parse; a chunk that differs is checked block by
   block. A block that differs is rebuilt conservatively: emphasis, links, superscript, subscript, images and linked
@@ -163,19 +170,30 @@ The conversion back is lossless on what the forward direction writes: the Markdo
 HTML again, and canonical Markdown (as `to_markdown` writes it, see below) comes back unchanged. A change in
 `emit/` needs the matching rule in `reverse/`, and both share the strings and the separator table in `styles.rs`.
 
-## Mermaid diagrams
+## Diagrams
 
-- **Names:** `mermaid::diagrams(markdown)` lists a document's mermaid blocks in order, each once. It skips empty
-  blocks and blocks nested so deep that they are written as text. A diagram's file name is `mermaid-<hash>.svg`.
-  The hash is the first 8 bytes of SHA-256 over `PROFILE` (`polarion-markdown/mermaid/1`), a line break and the
-  normalized source, in hex. Normalizing makes line endings `\n`, replaces characters XML does not allow (a form
-  feed by a space, the others by U+FFFD), strips trailing spaces and tabs, and drops the empty lines around the
-  source. An unchanged diagram keeps its name, so it is neither rendered nor uploaded again. `PROFILE` changes only
-  with the default theme or the embedding format, not with the renderer version, so an upgrade does not re-upload
-  existing diagrams.
+A fenced block is a diagram when its language (the first word of the info string, in any case) is `mermaid`, or
+a language the caller configured: a `DiagramKind` in `DiagramKinds` (`ToHtmlOptions::diagrams`,
+`MarkdownWriteOptions::diagrams`, `MarkdownReadOptions::diagrams`). Each diagram is an image attachment named
+after a hash of its source, which carries the source, so reading turns it back into the block. Mermaid is
+rendered by this crate; the other languages by an external program the caller supplies (`DiagramRenderer`), whose
+output the [`diagram`](../crates/polarion-markdown/src/diagram/mod.rs) module makes safe. The module is always
+compiled and does no I/O; only merman needs the feature `mermaid`.
+
+### Mermaid, built in
+
+- **Names:** `mermaid::diagrams(markdown)` lists a document's mermaid blocks in order, each once
+  (`diagram::diagrams(markdown, &kinds)` lists the kinds' too). It skips empty blocks and blocks nested so deep
+  that they are written as text. A diagram's file name is `mermaid-<hash>.svg`. The hash is the first 8 bytes of
+  SHA-256 over `mermaid::PROFILE` (`polarion-markdown/mermaid/2`), a line break and the normalized source, in hex.
+  Normalizing makes line endings `\n`, replaces characters XML does not allow (a form feed by a space, the others
+  by U+FFFD), strips trailing spaces and tabs, and drops the empty lines around the source. An unchanged diagram
+  keeps its name, so it is neither rendered nor uploaded again. `PROFILE` changes only with the default theme or
+  the embedding format, not with the renderer version, so an upgrade does not re-upload existing diagrams.
 - **Metadata:** the SVG carries its source in
   `<metadata><mermaid xmlns="urn:polarion-rs:mermaid" version="1">SOURCE</mermaid></metadata>`; `source_of` finds
-  it, which is how reading restores the block.
+  it, which is how reading restores the block. Mermaid keeps this element, so configured languages, which have an
+  element of their own (below), changed neither its SVG nor its `PROFILE`.
 - **Rendering** (`mermaid::render_svg`, feature `mermaid`): the renderer is
   [merman](https://crates.io/crates/merman), which follows mermaid.js in syntax, layout and SVG structure.
   - **Limits:** a source of more than 50,000 bytes or 1,000 lines is refused before anything is parsed. The
@@ -189,11 +207,12 @@ HTML again, and canonical Markdown (as `to_markdown` writes it, see below) comes
   - **Size:** mermaid sizes a diagram to its container (`width="100%"`). An attached image has none, so the root
     gets the width and height of its `viewBox` (`fixed_size`).
   - **Nothing runs or loads:** the renderer drops script, event handlers and dangerous links and escapes what it
-    writes. `sanitize` does not rely on it: `javascript:` and similar links point to `#`; event handler
-    attributes, comments and every element the renderer does not write itself (`script`, `foreignObject`, HTML,
-    animation, …) are removed. A style that would load a resource (`@import`, a `url(…)` that is not a reference
-    into the diagram) fails with `MermaidError::Invalid` (`css_load`). The result must be well-formed XML, else
-    `MermaidError::Invalid`.
+    writes. The sanitizer ([`diagram/sanitize.rs`](../crates/polarion-markdown/src/diagram/sanitize.rs), with
+    mermaid's rules, `Rules::Mermaid`) does not rely on it: `javascript:` and similar links point to `#`; event
+    handler attributes, comments and every element the renderer does not write itself (`script`,
+    `foreignObject`, HTML, animation, …) are removed. A style that would load a resource (`@import`, a `url(…)`
+    that is not a reference into the diagram) fails with `MermaidError::Invalid` (`css_load`). The result must be
+    well-formed XML, else `MermaidError::Invalid`.
   - **Thread:** the renderer runs on a thread of its own with a 64 MiB stack, and a panic becomes
     `MermaidError::Panicked` (the panic hook still prints it).
   - **Theme:** a `%%{init: {"theme": …}}%%` directive picks it.
@@ -208,6 +227,149 @@ HTML again, and canonical Markdown (as `to_markdown` writes it, see below) comes
   either plain text or the live editor's JSON. Reading turns it into a mermaid block too (`decode_mermaid_ink`),
   but not a compressed `pako:` payload.
 
+### Configured languages
+
+- **Kinds:** `DiagramKind::new(language, format, revision)`, with `with_svg_policy` and `with_title`. The language
+  is lowercased and must match `[a-z0-9][a-z0-9_-]{0,31}`: such names stay as they are in `workitemimg:` URLs
+  (nothing is percent-encoded), so the attachment ids a description shows can be compared as they are. `mermaid`
+  and `math` are reserved (`diagram::RESERVED`). The format is `DiagramFormat::Svg` or `Png`, the revision at most
+  64 bytes without control characters, the title (default `<language> diagram`) 1 to 200 characters.
+  `DiagramKinds` holds them by language; a fence name matches ignoring ASCII case.
+- **Names:** `<language>-<hash>.<svg|png>`. The hash (`DiagramKind::hash`) is the first 8 bytes of SHA-256 over
+  `diagram::PROFILE` (`polarion-markdown/diagram/1`), the language, the format (`svg`, `png`), the revision and the
+  normalized source (normalized as mermaid's), each followed by a line break but the source, in hex. The program
+  and its version are left out, as mermaid's renderer is: an upgrade renders nothing again, and the first image
+  of a source is reused until the revision changes. The SVG policy and the title are not part of it either.
+- **Recognition** depends on the configured kinds everywhere: in `emit/` (`code_block`, `reached_diagrams`),
+  `diagram::diagrams`, `refs::diagram_refs_with(html, &kinds)` and the library's reads, writes and pruning.
+  `diagram::language_of_file(name, &kinds)` is `mermaid` for `mermaid-<hash>.svg` and a kind's language for
+  `<language>-<16 lowercase hex>.svg` or `.png`, either extension, so a kind whose format changed still recognizes
+  its old attachments (and reads their source from either embedding). Without its kind, such an attachment is an
+  ordinary image: it is read as an image, written back as one, and never deleted, so a client without the kind
+  never loses the picture.
+- **SVG embedding:** `diagram::embed_source(svg, language, source)` writes
+  `<metadata><source xmlns="urn:polarion-rs:diagram" language="LANG" version="1">SOURCE</source></metadata>` right
+  after the root start tag; `diagram::source_of` reads it, and mermaid's element as `mermaid`. It runs after the
+  sanitizer, which removes every `metadata` element a program wrote, so a source cannot spoof another one.
+- **PNG embedding** ([`diagram/png.rs`](../crates/polarion-markdown/src/diagram/png.rs)): one `iTXt` chunk with the
+  keyword `polarion-rs:diagram` (`png::KEYWORD`), uncompressed, without language tag and translated keyword, and the
+  text `<language>\n<source>` in UTF-8, right before `IEND` (`png::embed_source`). Text chunks with that keyword the
+  program wrote (`tEXt`, `zTXt`, `iTXt`) are removed first (`png::strip_source` removes ours). A chunk walker with
+  CRC-32, no dependencies, checks the structure on the way: the signature; every chunk complete, at most 2^31 - 1
+  bytes, a type of four ASCII letters, a matching CRC; `IHDR` (13 bytes) first, `IEND` (empty) last and once.
+  `png::dimensions` reads the size from `IHDR`; no pixel is decoded.
+- **Reading back:** `diagram::source_of_attachment(bytes)` reads a PNG's chunk (by its signature) or an SVG's
+  element, with its language (`DiagramSource { language, source }`, the value type of `DiagramSources`);
+  `to_markdown_with_diagrams` writes it as a block of that language. `walk.rs` turns the image into
+  `Block::Diagram(language, source)`, `build.rs` into the fenced block, and the self-check (`check.rs`) treats it
+  as code.
+- **Sanitizing** (`diagram::sanitize_svg(svg, SvgPolicy)`, for an SVG of a program; mermaid's rules stay as they
+  were):
+  - characters XML does not allow become U+FFFD; the root element must be `svg`;
+  - kept elements: mermaid's, plus `radialGradient`, `pattern`, `mask`, `desc`, `textPath` and the filter
+    primitives `feGaussianBlur`, `feOffset`, `feFlood`, `feComposite`, `feMerge`, `feMergeNode`,
+    `feColorMatrix`, `feBlend`; everything else (`script`, `foreignObject`, animation, HTML, `metadata`, …) is
+    removed with its content;
+  - event handler attributes, comments, processing instructions (the XML declaration) and declarations (the DTD)
+    are removed; a CDATA section becomes its text, escaped;
+  - every URL attribute (`href`, `xlink:href`, `src`, `xml:base`, `action`, `formaction`) that is not a fragment
+    (`#id`) or a PNG, GIF, JPEG or WebP data URL (in `<image>` also `data:image/svg+xml`) points to `#`, http(s)
+    included;
+  - an attribute whose CSS would load something (`fill="url(https://…)"`, `image-set(…)`, …) is removed;
+  - in `<style>`, comments are removed and `@font-face` rules stripped (`SvgPolicy::Strict`, the default) or
+    kept when their sources are font data URLs (`SvgPolicy::Styled`: `font/woff`, `font/woff2`, `font/ttf`,
+    `font/otf`, `application/font-woff`, `application/font-woff2`, `application/x-font-woff`,
+    `application/font-sfnt`, `application/x-font-ttf`, `application/vnd.ms-opentype`; d2 writes
+    `data:application/font-woff;base64,…`); anything else that would load a resource (`@import`, a `url(…)` that is
+    not a fragment, `image-set(`, `-webkit-image-set(`, `cross-fade(`, `element(`, `src(`, `image(`, `attr(`)
+    refuses the SVG (`UnsafeSvg`).
+
+  The result, with the source embedded, must be well-formed (`diagram::check_well_formed`). Mermaid's own
+  `fixed_size` is not applied: a program sizes its SVG itself. What this costs: links in a diagram lead nowhere,
+  remote images and icons disappear, labels a tool writes as HTML in a `foreignObject` are gone, and under
+  `strict` the text falls back to the viewer's fonts. The fixtures in `tests/fixtures/diagrams/` have the shape of
+  d2 0.7, Graphviz 2.43 and PlantUML output (d2's built by hand from its documented output, no d2 binary was at
+  hand).
+
+### Renderers
+
+The library runs no program and reads no file; it renders a configured language through the
+`polarion::DiagramRenderer` the caller gives in `MarkdownWriteOptions::diagrams` (`Renderers { kinds, renderer,
+limits }`). The commands' renderer is a process runner, configured by the renderer file (`POLARION_RENDERERS`,
+`--renderers`, or the MCP config file's `renderers`; see the [README](../README.md#diagram-renderers) for its keys):
+[`polarion-commands/src/renderers.rs`](../crates/polarion-commands/src/renderers.rs).
+
+```mermaid
+flowchart TD
+    wm["WorkItems::write_markdown<br/>a diagram of a kind without an attachment"] --> rd["render(renderers, kind, diagram, budget)"]
+    rd --> adm{"Budget::admit:<br/>max_diagrams, max_write_bytes,<br/>per_write left?"}
+    adm -- no --> un(["RenderError → unrendered():<br/>Error::Invalid, or a code block and<br/>a warning with allow_unrendered"])
+    adm -- yes --> tr["DiagramRenderer::render(kind, source, deadline)"]
+    tr --> pr["ProcessRenderer::render:<br/>max_source_bytes, Slots::acquire until the deadline<br/>(concurrency, process-wide)"]
+    pr --> run["Program::run: a tempfile folder (polarion-render-…) as working directory,<br/>Command with env_clear and the renderer's variables,<br/>stdin, stdout, stderr piped; isolate()"]
+    run --> pipes["a thread per pipe (read_pipe):<br/>stdout (output = stdout) up to max_output_bytes,<br/>stderr up to 4 KiB; out.svg / out.png (output = file)<br/>checked against max_output_bytes every POLL (10 ms)"]
+    pipes --> wait{"exit before the timeout<br/>and the deadline?"}
+    wait -- "no, or stdout or the file overflows" --> kill["kill_tree: kill -s KILL -- -PGID (Unix: /bin/kill,<br/>else the kill built into /bin/sh), taskkill /T /F /PID<br/>(Windows), else Child::kill; at most GRACE (500 ms)<br/>for the pipes, then left behind"]
+    kill --> err(["Timeout or TooLarge"])
+    wait -- "exit code ≠ 0" --> failed(["Failed { code, stderr }:<br/>stderr only with stderr = show,<br/>else to this process's standard error"])
+    wait -- "exit code 0" --> img["the image: stdout, or out.svg / out.png"]
+    img --> size{"max_output_bytes,<br/>max_write_bytes"}
+    size -- over --> un
+    size --> fin["finish(kind, source, bytes)"]
+    fin -- SVG --> svg["sanitize_svg(policy) → embed_source → check_well_formed"]
+    fin -- PNG --> png["png::dimensions ≤ 16384 × 16384 → png::embed_source"]
+    svg & png -- "refused" --> unsafe(["Unsafe"])
+    svg & png --> up(["an Upload, titled with the kind's title"])
+    err & failed & unsafe --> un
+```
+
+- **The trait:** `render(&self, kind, source, deadline) -> Result<Vec<u8>, RenderError>`, synchronous, `Send + Sync
+  + Debug`; it returns the image as the program wrote it, and the library sanitizes or checks it and embeds the
+  source itself (`finish`), so a renderer cannot skip that. `RenderError` (`#[non_exhaustive]`) is `Invalid`,
+  `TooLarge`, `Timeout`, `Unavailable` (no renderer, the program cannot start), `Failed { code, stderr }` or
+  `Unsafe`; `MermaidError` maps into it. `Renderers` compares its renderer by pointer (`Arc::ptr_eq`), so
+  `MarkdownWriteOptions` stays `Eq`.
+- **The limits of one write** (`RenderLimits`, checked by `Budget::admit` before each render, the sizes also
+  after it): `per_write` (default 60 s; the deadline the renderer gets, waiting for a slot included),
+  `max_diagrams` (50 renders), `max_output_bytes` (10 MiB per image), `max_write_bytes` (32 MiB in all, because
+  every image is held until the uploads). Past one, the diagram and every one after it follow the `unrendered`
+  rule. Diagrams that have an attachment are not rendered and do not count.
+- **The process runner** (`ProcessRenderer`): one `Program` per language, resolved once at load
+  (`RendererSettings::load`; a program that is not found is a `config` error, so the front end does not start).
+  Each render gets a fresh temporary folder (the `tempfile` crate), deleted afterwards (after a kill, a few tries
+  within the grace period: Windows keeps the folder of a process until it ended). The source goes to standard
+  input or `source.<language>` there, the image comes from standard output or `out.<svg|png>`, each held to the
+  renderer's `max_output_bytes` while it runs (standard output as it comes, the file's size every `POLL`, 10 ms;
+  other files the program writes are not limited); `{input}` and `{output}` are whole arguments, and the source
+  never goes into the command line; there is no shell. The environment is cleared and gets `SYSTEM_VARS` (`PATH`, `HOME`, `TMPDIR`, `LANG`, `LC_ALL`, `LC_CTYPE`; on Windows
+  `PATH`, `PATHEXT`, `SYSTEMROOT`, `SYSTEMDRIVE`, `WINDIR`, `COMSPEC`, `TEMP`, `TMP`, `USERPROFILE`,
+  `LOCALAPPDATA`), then `inherit_env` (never `POLARION_*`), then `env`: the token, the password and
+  `POLARION_MCP_AUTH_TOKEN` are not in the program's environment (but see [Security](#security): it can read
+  this process's).
+- **Timeouts and the process tree:** the end is the renderer's `timeout` or the write's deadline, whichever comes
+  first, and does not wait for the pipes to end. On Unix the program runs in a process group of its own (std's
+  `process_group(0)`) and the group is killed with `kill -s KILL -- -PGID`: the program `/bin/kill` (or
+  `/usr/bin/kill`), else the `kill` built into `/bin/sh` (`Killer`), which POSIX requires and slim images keep
+  (`debian:bookworm-slim`, the official images' base, has no `kill` program: it comes with `procps`). A renderer
+  file does not load on a system with none of them (`check_killer`), so the group kill never falls back unnoticed.
+  On Windows the tree is killed with `taskkill /T /F /PID` (by parent ids, so only while the renderer runs), and
+  the program gets `CREATE_NO_WINDOW` so no console opens under a GUI host; `Child::kill` is the fallback. Both
+  without unsafe code and without further dependencies. A process that left the group (or a Windows grandchild of
+  a renderer that already ended) may keep a pipe open: the reader threads get at most `GRACE` (500 ms), then they
+  are left behind and the render is a `Timeout`.
+- **Concurrency:** `Slots` (a `Mutex` and a `Condvar`), `concurrency` renders at the same time in the process, all
+  writes and (over HTTP) all clients together; waiting counts against the write's deadline. Within one write the
+  renders run one after another.
+- **Standard error:** kept up to 4 KiB. With `stderr = "hide"` (default) the error says only that the renderer
+  failed and its exit code; what it printed goes to the process's own standard error (`eprintln!`, as
+  `<prefix>: the <language> renderer failed (<exit status>); it printed: …`, the prefix `polarion` or what the
+  front end sets with `RendererSettings::log_as`, `polarion mcp` in the server), never to standard output, which
+  carries the MCP protocol over stdio. `stderr = "show"` puts it in the error, which goes to whoever wrote the
+  Markdown.
+- **Blocking:** the render runs on the calling thread inside the async write. The CLI has a current-thread runtime
+  and one command; the MCP server runs the Markdown writes (`CPU_BOUND`) inside `block_in_place`, so its other
+  requests are answered meanwhile (see [Front ends](front-ends.md#calling-a-tool)).
+
 ## Setting a description
 
 `set_description_markdown(item, markdown, &MarkdownWriteOptions)`, with a diagram the work item has no attachment
@@ -219,32 +381,50 @@ sequenceDiagram
     participant C as caller
     participant W as WorkItems::write_markdown
     participant R as polarion-markdown
+    participant D as DiagramRenderer
     participant T as TrackerWebService
 
     C->>W: set_description_markdown(item, markdown, options)
     W->>W: writable("updateWorkItem", item): refused → WriteNotAllowed, nothing sent
-    W->>R: mermaid::diagrams(markdown)
+    W->>R: diagram::diagrams(markdown, kinds): mermaid's and the kinds' blocks
     W->>T: getWorkItemByIdsWithFields [id, description, attachments]<br/>(getWorkItemByUriWithFields for a URI)
-    W->>W: existing(): a listed attachment per diagram<br/>(the one the old description shows, else the newest)
-    W->>R: render_svg for each diagram without one<br/>(all before the first write, a failure → Error::Invalid)
-    W->>T: createAttachment mermaid-HASH.svg, "Mermaid diagram"
+    W->>W: existing(): a listed attachment per diagram, of its name and (a kind's) its title<br/>(the one the old description shows, else the newest)
+    loop each diagram without one, all before the first write
+        alt mermaid
+            W->>R: mermaid::render_svg
+        else a kind's
+            W->>W: render(): Budget::admit (RenderLimits)
+            W->>D: render(kind, source, deadline)
+            D-->>W: the image as the program wrote it
+            W->>W: finish(kind, source, image)
+            W->>R: SVG: diagram::sanitize_svg, embed_source, check_well_formed<br/>PNG: png::dimensions, png::embed_source
+        end
+        Note over W: a failure → Error::Invalid, nothing written<br/>(allow_unrendered: a code block and a warning)
+    end
+    W->>T: createAttachment mermaid-HASH.svg "Mermaid diagram",<br/>LANG-HASH.svg|png with the kind's title
     W->>T: getWorkItemByIdsWithFields [attachments]: the new ids
-    W->>R: to_html_with_diagrams (append: append_html(old, new))
+    W->>R: Plan::content: to_html_with_images (append: append_html(old, new))
     alt the HTML differs from the old description
         W->>T: updateWorkItem description, text/html
     end
     opt set, unless keep_orphans
-        W->>T: deleteAttachment for each listed diagram attachment the old description showed (own_diagram_refs)<br/>and the new HTML does not reference
+        W->>T: deleteAttachment for each own diagram attachment (own_diagrams: a kind's with its title)<br/>the old description showed (own_diagram_refs) and the new HTML does not reference
     end
-    W-->>C: MarkdownUpdate {updated, diagrams, deleted, warnings}
+    W-->>C: MarkdownUpdate {updated, diagrams (file name, language, attachment), deleted, warnings}
 ```
 
 A work item given by URI alone is read with `getWorkItemByUriWithFields` instead of `getWorkItemByIdsWithFields`.
 
 - **Guard first:** the write check runs before any request, so a refused write sends nothing (not even the read).
 - **Render before writing:** every new diagram is rendered before the first upload. A diagram that cannot be
-  rendered fails the call with `Error::Invalid` naming it by its first line, unless `allow_unrendered` writes it as
-  a code block with a warning. Without the feature `mermaid` new diagrams are code blocks, with a warning.
+  rendered fails the call with `Error::Invalid` naming it by its language and first line, unless
+  `allow_unrendered` writes it as a code block with a warning. Without the feature `mermaid` new mermaid diagrams
+  are code blocks, with a warning; a kind without a renderer (`Renderers::renderer` is `None`) cannot render a
+  new diagram (`RenderError::Unavailable`), but shows the ones that have their attachment.
+- **A kind's attachments need its title:** a listed attachment is reused for a kind's diagram, and deleted as an
+  orphan, only when its title is the kind's (`existing`, `own_diagrams`, `titled`), so an upload that merely has
+  such a file name is neither shown as a diagram nor deleted. Mermaid's are recognized by their name alone, as
+  before. After the operator changes a kind's title, its older attachments are no longer reused or deleted.
 - **Ids:** `createAttachment` returns nothing, and attachment ids are `<counter>-<file name>`, so the attachments
   are read again and the highest counter of each uploaded name is taken. An upload missing from that list fails
   the call.
@@ -254,10 +434,11 @@ A work item given by URI alone is read with `getWorkItemByUriWithFields` instead
 - **Unchanged:** a description that already is this HTML is not written (`updated: false`). A `text/plain`
   description is compared after its conversion (`text_to_html`), without the line breaks at its start and the
   white space at its end.
-- **Pruning** (set only): only the work item's own diagram attachments the old description showed count:
-  `workitemimg:` images and `/wi-attachment/` URLs of this work item, not the attachment of another work item that
-  has the same id (the same diagram uploaded to two work items first gets the same id on both). Of those, only the
-  ones still among the attachments read at the start are deleted. Whether the new HTML still shows one counts every
+- **Pruning** (set only): only the work item's own diagram attachments (mermaid's, and the configured kinds' with
+  their title) the old description showed count: `workitemimg:` images and `/wi-attachment/` URLs of this work
+  item, not the attachment of another work item that has the same id (the same diagram uploaded to two work items
+  first gets the same id on both). Of those, only the ones still among the attachments read at the start are
+  deleted. Whether the new HTML still shows one counts every
   reference in it, URLs of other work items included, so pruning errs toward deleting too little. A failed delete
   is a warning, because the description is written by then.
 - **Not atomic:** a diagram uploaded by a call that failed later is not deleted, but the next call that writes the
@@ -315,8 +496,8 @@ sequenceDiagram
 
 `WorkItems::description_markdown_export(item, options, image_dir)` reads the description as
 `description_markdown` does and also fetches the images it shows: every `<img>` of an attachment of this work item
-(`workitemimg:ID`, or a `/wi-attachment/` URL of this work item) that is listed and did not become a mermaid
-block. `to_markdown_with_images` writes each as `<image_dir>/<file name>`, the file name being the attachment id
+(`workitemimg:ID`, or a `/wi-attachment/` URL of this work item) that is listed and did not become a diagram
+block (mermaid's, or a kind's of `MarkdownReadOptions::diagrams`). `to_markdown_with_images` writes each as `<image_dir>/<file name>`, the file name being the attachment id
 with everything but `A-Z a-z 0-9 . _ -` replaced by `_`. An image the server answers with a fault for keeps its
 source and is named in the warnings; on a server without `getAttachment` the remaining images are not asked for.
 
@@ -336,12 +517,13 @@ sequenceDiagram
 
     C->>W: description_markdown(item, options)
     W->>T: getWorkItemByIdsWithFields [id, description, attachments]<br/>(getWorkItemByUriWithFields for a URI)
-    loop each listed diagram attachment the description shows (own_diagram_refs)
+    loop diagram_sources: each listed diagram attachment the description shows<br/>(own_diagram_refs with MarkdownReadOptions::diagrams)
         W->>T: getAttachment
-        alt the SVG carries a source
-            W->>W: DiagramSources[id] = source
-        else a SOAP fault
-            W->>W: the diagram stays an image, "No such operation": stop asking
+        alt the image carries a source of the file name's language
+            W->>R: diagram::source_of_attachment (SVG metadata or PNG iTXt)
+            W->>W: DiagramSources[id] = DiagramSource {language, source}
+        else no source, another language, or a SOAP fault
+            W->>W: the diagram stays an image ("No such operation": stop asking)
         end
     end
     W->>R: to_markdown_with_diagrams(html, options, sources)
@@ -349,7 +531,9 @@ sequenceDiagram
 ```
 
 `getAttachment` needs Polarion 3.20.1 or later. On an older server the first fault says the operation is unknown,
-and the remaining diagrams are not asked for. Errors other than faults fail the read. `MarkdownReadOptions::work_items`
+and the remaining diagrams are not asked for. Only mermaid's attachments and those named as a kind of
+`MarkdownReadOptions::diagrams` are fetched; an attachment of a language the reader has not configured stays an
+image (and `description_markdown_export` exports it as one). Errors other than faults fail the read. `MarkdownReadOptions::work_items`
 has the same default as writing (the work item's own prefix, else any id), so a description read and written back
 keeps its links.
 
@@ -367,7 +551,46 @@ keeps its links.
   set such values. `<script>`, `<style>`, `<iframe>`, `<object>`, `<embed>`, `<base>`, `<link>`, `<meta>` and the
   other filtered tags are written as text (`&lt;script>`), as GitHub's tag filter does. Comments are dropped, and
   clean tags stay byte-identical.
-- SVGs are sanitized after rendering (see above), so a diagram source cannot add markup or script to the SVG.
+- SVGs are sanitized after rendering (see [Diagrams](#diagrams)), so a diagram source cannot add markup or script
+  to the SVG: an attachment URL opened on its own would run script in Polarion's origin. A program's SVG passes
+  stricter rules than mermaid's (links and resources only into the diagram), and a PNG is checked for its chunk
+  structure and size only (it runs nothing).
+- **Diagram renderers** (renderer files, [Renderers](#renderers)) are not a sandbox. The operator names the file
+  and the programs (never the Markdown, a command argument or a tool argument, and over MCP neither may be inside
+  the exchange folder); the diagram source, though, comes from whoever writes the Markdown, over MCP the agent.
+  What the runner does: a fresh temporary folder as working directory, the source on standard input or in a file
+  there and never on the command line, no shell, a cleared environment (the program's own environment holds no
+  credentials), timeouts, size limits and a concurrency cap, the process tree killed, the output sanitized or
+  checked. What it cannot stop:
+  - **File reads:** tools read the files a source names, with the rights of the CLI or the server: d2 imports
+    (`@file`, `...@file`), PlantUML `!include` and its variants, Graphviz `image=` and `shapefile=`. What they read
+    can end up in the uploaded image, readable to everyone who can read the work item.
+  - **The credentials of the CLI or the server:** a program runs as the same user, so on Linux it can read
+    `/proc/<pid>/environ` of the process that started it, which holds `POLARION_TOKEN` or `POLARION_PASSWORD`
+    (and `POLARION_MCP_AUTH_TOKEN`). In the official images the server is PID 1 (`docker/entrypoint.sh` ends with
+    `exec`), so a source only needs `/proc/1/environ`, e.g. PlantUML's `!include /proc/1/environ`. A container
+    keeps the rest of the host out, not this file; clearing the program's environment does not either.
+  - **Requests to other hosts (SSRF):** d2's `--bundle` (on by default) fetches the images and icons a source
+    names, PlantUML's `!includeurl` fetches URLs: the machine running the renderer sends requests to any URL,
+    intranet and cloud metadata addresses included, and the answer can end up in the image.
+  - **Error messages:** tools quote their input and the files they read when they fail. With `stderr = "hide"`
+    (the default) the error the writer sees names only the language, the exit code and that the program failed;
+    what it printed goes to the standard error of the CLI or the server only. `stderr = "show"` hands it to the
+    writer.
+
+  So harden each tool: `--bundle=false` for d2, `PLANTUML_SECURITY_PROFILE=SANDBOX` for PlantUML, `SERVER_NAME`
+  for Graphviz (the samples in [`examples/renderers/`](../examples/renderers) do). For a server that renders for
+  others (over HTTP, all its clients) that hardening is mandatory, not advice: a tool that can read files a source
+  names can read the server's credentials. Run such a server in a container without mounts it does not need whose
+  network reaches the Polarion server only, and, for a tool that cannot be kept from reading files, run the tool
+  as another user (a wrapper that changes the user, or a renderer that sends the source to a sidecar container).
+- **Name squatting:** a write reuses an attachment that has a diagram's file name (and, for a kind, its title)
+  without rendering or sanitizing it again; the title check keeps accidental look-alikes out, not a deliberate one.
+  Whoever may add attachments to a work item can upload an unsanitized file under such a name and title, which a
+  later write of that diagram then shows; such a person can attach and link any file anyway.
+- **Known gap:** SVG images that the commands attach from local files (`--file`, `local_images` in
+  [`files.rs`](../crates/polarion-commands/src/files.rs)) are uploaded as they are, not sanitized. They come from
+  the user's own files, or over MCP from the exchange folder, which the clients fill.
 
 ## Lossy and unsupported
 

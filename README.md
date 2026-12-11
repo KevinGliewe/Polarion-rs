@@ -29,6 +29,7 @@ server for AI agents, and the libraries behind them.
     - [Arguments](#arguments)
     - [Markdown descriptions](#markdown-descriptions)
     - [Custom languages](#custom-languages)
+    - [Diagram renderers](#diagram-renderers)
     - [Output and exit codes](#output-and-exit-codes)
   - [polarion mcp (MCP server)](#polarion-mcp-mcp-server)
     - [Install](#install-1)
@@ -56,7 +57,7 @@ server for AI agents, and the libraries behind them.
 | [`polarion-cli`](crates/polarion-cli) | usable (writes mock-tested only) | The one binary, `polarion`: a command-line tool covering the whole library, with JSON output for automation, and the MCP server as `polarion mcp` |
 | [`polarion-mcp`](crates/polarion-mcp) | usable (writes mock-tested only) | The MCP server (stdio or Streamable HTTP) so AI agents can work with Polarion; a library that `polarion mcp` runs, without a binary of its own |
 | [`polarion`](crates/polarion) | usable (writes mock-tested only) | Convenient, JSON-serializable API over the whole SOAP API, by area, on top of `polarion-soap` |
-| [`polarion-markdown`](crates/polarion-markdown) | usable (Polarion's handling of the HTML not yet verified) | Markdown ↔ Polarion rich text (HTML) in both directions, mermaid diagrams rendered to SVG; no I/O |
+| [`polarion-markdown`](crates/polarion-markdown) | usable (Polarion's handling of the HTML not yet verified) | Markdown ↔ Polarion rich text (HTML) in both directions, mermaid diagrams rendered to SVG, diagrams of other languages named, sanitized and embedded; no I/O |
 | [`polarion-commands`](crates/polarion-commands) | usable | Every library method as a typed command DTO (serde, JSON Schema, clap); shared by the CLI and the MCP server |
 | [`polarion-commands-derive`](crates/polarion-commands-derive) | internal | `#[cmd]`, `#[cmd_args]` and `registry!`: the code generation behind `polarion-commands` |
 | [`polarion-soap`](crates/polarion-soap) | usable | Async client for the Polarion SOAP web services, generated from the WSDLs |
@@ -214,6 +215,8 @@ Each run ends its server session.
 - `items set-description-markdown` and `items append-description-markdown` write it.
 - **Mermaid blocks** become SVG attachments shown as images, and are read back as mermaid blocks. An unchanged
   diagram is not uploaded again.
+- **Other diagram languages** (d2, Graphviz, PlantUML, ...) work the same way when a renderer file names their
+  programs: see [Diagram renderers](#diagram-renderers).
 - **Images from files:** `--file doc.md` (instead of `--markdown`) reads the Markdown from a file and attaches the
   images it names by relative paths (`![](img/a.png)`), so the description shows them inline. They must be PNG,
   JPEG, GIF, WebP or SVG files in the folder of the Markdown file or below it. An image the work item already has
@@ -232,8 +235,8 @@ Each run ends its server session.
   leaves it out.
 - A diagram attachment whose delete failed (a warning) is not deleted by later writes either.
 
-Rendering a diagram takes milliseconds, a large one up to a second. A source always gives the same picture: the
-fonts of the machine, the clock and the time zone are not used.
+Rendering a mermaid diagram takes milliseconds, a large one up to a second. A source always gives the same picture:
+the fonts of the machine, the clock and the time zone are not used.
 
 Details: [docs/markdown.md](docs/markdown.md).
 
@@ -292,6 +295,101 @@ contexts:
   the document's budget (64 KiB of code, one second) applies. The time is checked between lines, so within one
   line only the regex engine's backtracking limit bounds a slow grammar: load only grammars you trust, as the code
   they highlight comes from whoever writes the description.
+
+### Diagram renderers
+
+Mermaid is built in. Code blocks of other diagram languages become attachments too when a **renderer file** names
+a program for their language. The program runs on this machine; the attachment, its name and the round trip work
+as for mermaid.
+
+| Setting | Flag | What it is |
+|---|---|---|
+| `POLARION_RENDERERS` | `--renderers` | the renderer file (TOML), for every command and for `polarion mcp` |
+| `renderers = "FILE"` in the [MCP config file](#choosing-tools) | | the same for `polarion mcp`, a relative path from the config file's folder; `POLARION_RENDERERS` and `--renderers` win over it |
+
+Every key but `command` is optional; the comments give the defaults and the bounds:
+
+```toml
+[limits]                       # every write of the process together
+concurrency = 2                # renders at the same time, all writes and clients together (default 2, at most 64)
+per_write = "60s"              # all renders of one write, waiting for a free slot included (default 60 s, at most 600 s)
+max_diagrams = 50              # new renders per write (default 50, at most 1000)
+max_write_bytes = 33554432     # the images one write renders, in all (default 32 MiB, at most 256 MiB)
+
+[renderers.d2]                 # the fence name: [a-z0-9][a-z0-9_-]{0,31}, neither mermaid nor math
+command = "d2"                 # absolute, relative to this file's folder, or a name on PATH
+args = ["--bundle=false", "-", "{output}"]   # no shell; {input} and {output} only as whole arguments
+input = "stdin"                # "stdin" (default) | "file": {input} is <temp folder>/source.<language>
+output = "file"                # "stdout" (default) | "file": {output} is <temp folder>/out.<svg|png>
+format = "svg"                 # "svg" (default) | "png"
+svg = "styled"                 # "strict" (default) | "styled": also keeps embedded fonts (d2)
+timeout = "20s"                # default 20 s, at most 120 s; whole seconds, or "500ms", "20s", "2m"
+max_source_bytes = 50000       # default 50,000, at most 1 MiB
+max_output_bytes = 10485760    # default 10 MiB, at most 20 MiB
+env = { D2_LAYOUT = "dagre" }  # set in the otherwise cleared environment (default none)
+inherit_env = []               # further variables passed on from this process (default none; never POLARION_*)
+revision = "1"                 # part of the hash (default ""): a new value renders every diagram of the language again
+title = "D2 diagram"           # the attachments' title (default "<language> diagram")
+stderr = "hide"                # "hide" (default) | "show": what the program printed, in the error
+```
+
+Samples to start from, each with the hardening its tool needs (not run against the real tools by this repository's
+tests, which check their keys only):
+
+| File | Fence name | Program | Hardening |
+|---|---|---|---|
+| [`examples/renderers/d2.toml`](examples/renderers/d2.toml) | `d2` | `d2 --bundle=false - {output}`, SVG with its fonts (`svg = "styled"`) | `--bundle=false`: no images and icons fetched |
+| [`examples/renderers/graphviz.toml`](examples/renderers/graphviz.toml) | `dot` | `dot -Tsvg` | `SERVER_NAME` set: Graphviz loads no files a source names |
+| [`examples/renderers/plantuml.toml`](examples/renderers/plantuml.toml) | `plantuml` | `java -jar plantuml.jar -tsvg -pipe` | the security profile `SANDBOX`: no includes from files or URLs |
+
+- **When:** every command (but `polarion commands`) and `polarion mcp` load the file at startup. An unknown key,
+  a value out of range, an invalid or reserved language, a placeholder that does not fit `input`/`output`, and a
+  program that is not found stop it with an error naming the file, before anything is sent. `polarion mcp` also refuses a file or program
+  inside the exchange folder (`POLARION_MCP_FILES`) or containing it, since clients write files there, and its
+  instructions name the languages.
+- **Writing:** a block whose language (the first word after the fence, any case) is configured is a diagram, as a
+  mermaid block is: rendered before anything is written, attached as `<language>-<hash>.svg` or `.png` with the
+  `title`, shown as an image. The hash covers the language, the format, `revision` and the normalized source, not
+  the program, its arguments or its version: an upgrade renders nothing again, a new `revision` everything of
+  that language. An unchanged diagram is not rendered again. A diagram that cannot be rendered (an exit code
+  other than 0, a timeout, a limit, an image refused) fails the write before anything is written, unless
+  `--allow-unrendered` writes it as a code block with a warning. A block of a language that is not configured is
+  an ordinary code block, highlighted when a grammar knows the language.
+- **Checked here, not by the program:** an SVG is sanitized (no script, `foreignObject`, event handlers, animation,
+  links or resources outside the diagram; `strict` strips `@font-face` rules, `styled` keeps those with font data
+  URLs) and must then be well-formed; a PNG must have a valid chunk structure and at most 16384 × 16384 pixels.
+  The source goes into the image (an SVG's `<metadata>`, a PNG's `iTXt` chunk `polarion-rs:diagram`), so reading
+  turns the image back into its block.
+- **Reading and deleting need the language configured:** elsewhere (another client, the language removed) such an
+  attachment reads as an ordinary image, which writing the Markdown back keeps, and no write deletes it. Writes
+  reuse and delete only attachments that have the language's `title`: after a new `title` the old attachments
+  stay (delete them by hand). After a new `format` both extensions are still recognized.
+- **How the program runs:** in a fresh temporary folder that is deleted afterwards; with standard input, output
+  and error piped, never this process's (in stdio MCP standard output is the protocol); with a cleared
+  environment (PATH, HOME, TMPDIR, LANG, LC_ALL, LC_CTYPE; on Windows PATH, PATHEXT, SYSTEMROOT, SYSTEMDRIVE, WINDIR,
+  COMSPEC, TEMP, TMP, USERPROFILE, LOCALAPPDATA; then `inherit_env` and `env`), so the token and the password are
+  not in its own environment (a program that reads files can still read them elsewhere, see Security below);
+  within its `timeout` and the write's `per_write`; at most `concurrency` at the same time; with standard output or
+  the `{output}` file at most `max_output_bytes`, checked while it runs. One that runs too long or writes too much
+  is killed with the processes it started (a process group on Unix, killed with `/bin/kill` or else the `kill`
+  built into `/bin/sh`: a renderer file does not load without either; `taskkill /T` on Windows). With
+  `stderr = "hide"` the error names the language, the exit code and that the program failed; what it printed goes
+  to the standard error of the CLI (`polarion: the <language> renderer failed ...`) or the server (prefixed
+  `polarion mcp:`) only, since tools quote their input there, files they were made to read included.
+- **Over HTTP** the programs run for every client, bounded by the limits above: `concurrency` holds for all
+  clients together.
+- **Security:** a program runs with the rights of the CLI or the server, on a source whoever writes the Markdown
+  chooses (over MCP, the agent). Diagram tools read the files and fetch the URLs a source names (d2 imports and,
+  without `--bundle=false`, images; PlantUML `!include` and `!includeurl`; Graphviz `image=`), and what they read
+  can end up in the uploaded image. That includes the credentials of the CLI or the server: on Linux a program
+  running as the same user can read `/proc/<pid>/environ` of the process that started it (`/proc/1/environ` in
+  the official images, where the server is PID 1), which holds `POLARION_TOKEN` or `POLARION_PASSWORD`; a
+  container does not keep that file out. So for a shared server the hardening of each tool, as the samples do it,
+  is mandatory; a tool that cannot be kept from reading files must run as another user (a wrapper that changes
+  the user, or a sidecar). Run such a server where it reaches nothing but Polarion. See
+  [Security](docs/markdown.md#security).
+- **Docker:** the official images do not include d2; [`examples/docker/d2/Dockerfile`](examples/docker/d2/Dockerfile)
+  builds `polarion-mcp` with d2 and the d2 sample (SVG only: d2's PNG output needs a browser).
 
 ### Output and exit codes
 
@@ -445,6 +543,9 @@ disable = ["*.delete", "security.*", "polarion_describe"]
 output_schemas = false
 # Commands refused until polarion_guide was called for their area: "write" (default), "all" or "none"
 require_guides = "all"
+# The renderer file of further diagram languages (see Diagram renderers), relative to this file's folder;
+# POLARION_RENDERERS wins
+renderers = "renderers.toml"
 ```
 
 - **Selectors:** command names (`items.get`, `items.*`, `*.delete`), tool names (`get_work_item`,
@@ -563,6 +664,11 @@ Or another client:
   apply them as one transaction (a description with new diagrams: the uploads, then the update and deletes): the library opens a Polarion session of its own
   for each such call (one more login), so it never mixes with other clients' calls.
 
+**Diagram renderers** ([renderer file](#diagram-renderers)) run for every client: their programs on the server, at
+most `concurrency` at the same time for all clients together, each write within `per_write`, `max_diagrams` and
+`max_write_bytes`. A request waits for its renders; other requests are answered meanwhile. The sources come from
+the clients: run such a server where the programs can read nothing secret and reach nothing but Polarion.
+
 **Stateless:**
 
 - No `Mcp-Session-Id` sessions and no server-initiated SSE streams. Every request is answered with plain JSON.
@@ -624,6 +730,10 @@ docker run --rm -v "$PWD:/work" --user "$(id -u):$(id -g)" -e POLARION_URL -e PO
   `-v ./mine.sh:/etc/polarion/mine.sh -e POLARION_PROFILE=/etc/polarion/mine.sh`; or mount a config file and set
   `POLARION_MCP_CONFIG`. An unknown profile stops the container (exit code 64) with the list of the built-in ones.
 - [`docker/check-images.sh`](docker/check-images.sh) checks built images without a Polarion server.
+- **Diagram renderers:** the images include no diagram programs. [`examples/docker/d2/Dockerfile`](examples/docker/d2/Dockerfile)
+  derives an image from `polarion-mcp` with d2 and `POLARION_RENDERERS` set to the d2 sample; for another tool, do
+  the same with its sample (`examples/renderers/`), or mount a renderer file and set `POLARION_RENDERERS` (its
+  programs must be in the image).
 
 **Docker Hub:** [`.github/workflows/docker.yml`](.github/workflows/docker.yml) builds both images, checks them, and
 pushes `polarion-cli` and `polarion-mcp`: `edge` and `sha-<commit>` from `main`; `1.2.3`, `1.2`, `1` and `latest`
@@ -705,7 +815,7 @@ Operations are grouped by area:
 
 | Handle | What it covers |
 |---|---|
-| `items()` | **Reads:** get (by id/URI, fields, revision), Lucene queries (limit, baseline, revision), SQL, count, back links, history, revisions, workflow actions and transitions, field options, custom fields, attachments, localized texts. **Writes:** create, update, delete, move, comments (incl. restricted visibility), links of every kind, assignees, categories, approvals, attachments, work records, planning constraints. **Markdown** (feature `markdown`): read, set and append descriptions, with mermaid diagrams as SVG attachments |
+| `items()` | **Reads:** get (by id/URI, fields, revision), Lucene queries (limit, baseline, revision), SQL, count, back links, history, revisions, workflow actions and transitions, field options, custom fields, attachments, localized texts. **Writes:** create, update, delete, move, comments (incl. restricted visibility), links of every kind, assignees, categories, approvals, attachments, work records, planning constraints. **Markdown** (feature `markdown`): read, set and append descriptions, with mermaid diagrams as SVG attachments and diagrams of other languages rendered by the caller's `DiagramRenderer` |
 | `documents()` | **Reads:** spaces, list, get (with or without body), Lucene/SQL queries (baseline), work items in document order. **Writes:** create, update, delete, comments, reuse and derived documents, title heading, workflow. PDF export |
 | `schema()` | Custom field definitions and keys, enum options (by field, enum id, control value, object), control keys, initial workflow actions, categories, time points, languages, duration settings |
 | `tests()` | **Reads:** test runs and templates (get, search), records, steps, step configuration, test configuration, parameters, custom field definitions, report page. **Writes:** create, update, records, execute, steps, attachments, summary defects, project span |
@@ -837,7 +947,10 @@ items.transition(&item, "reviewed").await?;   // status changes go through workf
   read and write descriptions as Markdown through [`polarion-markdown`](#polarion-markdown). The crate is
   re-exported as `polarion::polarion_markdown`. `MarkdownWriteOptions::images` attaches images of the Markdown
   (given as bytes) and shows them inline; `description_markdown_export` returns the Markdown with the images the
-  description shows.
+  description shows. `MarkdownWriteOptions::diagrams` (`Renderers`: the `DiagramKind`s, a `DiagramRenderer`,
+  `RenderLimits`) makes blocks of further languages diagrams; the library sanitizes or checks what the renderer
+  returns and embeds the source, and runs no program itself (the commands do: `RendererSettings`, from
+  `POLARION_RENDERERS`). `MarkdownReadOptions::diagrams` reads them back.
 - **Typed custom fields:** `FieldValue::coerce(&json, &field_definition)` types JSON input (from a CLI or an agent)
   for a custom field, using its definition from `schema()`.
 
@@ -919,6 +1032,10 @@ The live write tier, the CLI and MCP tiers and the bootstrap (see [docs/testing.
 - Images of Markdown descriptions: attaching the images of a Markdown file (`--file`,
   `MarkdownWriteOptions::images`), reusing an attachment with the same content, and
   `items export-description`.
+- Diagrams of other languages ([renderer files](#diagram-renderers)): PNG diagram attachments (with their `iTXt`
+  chunk), and the sanitized SVGs of external tools with their embedded fonts (d2's `@font-face` data URLs), in
+  Polarion's view and in PDF and Word exports; reading such attachments back. The runner is tested with a fake
+  renderer only: the sample files have not been run against d2, Graphviz or PlantUML.
 - A commit without an answer (`CommitUncertain`), and the cleanup of a session of its own after a cancelled call
   (it finishes in a spawned task) or a runtime shutdown (the server times it out).
 
@@ -953,8 +1070,18 @@ stays HTML (`RawHtml::Keep`, the default) or is dropped (`RawHtml::Drop`).
 - **Behaviour:** rendering is synchronous and has no side effects (no fonts read, no cache). Diagrams over a size
   limit, or that take longer than 20 s, are refused. Its panics are caught (and printed by the panic hook).
 
-**Helpers** the library's description methods use: `append_html`, `text_to_html`, `diagram_refs`,
-`attachment_file_name`, and `attachment_refs` (every attachment an HTML shows).
+**Diagrams of other languages** (`diagram` module, always compiled; the crate runs no program):
+
+- **Kinds:** a `DiagramKind` (fence name, `DiagramFormat` SVG or PNG, `SvgPolicy`, revision, attachment title) per
+  language, in `DiagramKinds`, given as `ToHtmlOptions::diagrams`. `diagram::diagrams(markdown, &kinds)` lists
+  mermaid's and the kinds' blocks, each named `<language>-<hash>.<svg|png>` (`DiagramKind::hash`).
+- **Making a renderer's output safe:** `diagram::sanitize_svg(svg, policy)`, `diagram::embed_source`,
+  `diagram::check_well_formed`; for PNG `diagram::png::dimensions` and `png::embed_source`.
+- **Round trip:** `diagram::source_of_attachment` reads the source from either format, and
+  `to_markdown_with_diagrams` writes it as a block of its language (`DiagramSources` holds a `DiagramSource`).
+
+**Helpers** the library's description methods use: `append_html`, `text_to_html`, `diagram_refs` (`diagram_refs_with` for
+the kinds), `attachment_file_name`, and `attachment_refs` (every attachment an HTML shows).
 
 ## polarion-soap
 

@@ -328,6 +328,7 @@ folder on your machine, so you and the agent can both open what was saved.
 | `POLARION_MCP_CONFIG` | | the config file, as `--config FILE` |
 | `POLARION_MCP_TOOLS` | `default` | the config file's `tools`, comma-separated; wins over the file |
 | `POLARION_MCP_REQUIRE_GUIDES` | `write` | `write`, `all` or `none`; wins over the file |
+| `POLARION_RENDERERS` | none | the renderer file (TOML, as `--renderers FILE`): diagram languages besides mermaid and the programs that render them; wins over the file's `renderers`. See [Diagram renderers](../../README.md#diagram-renderers) |
 | `POLARION_MCP_FILES` | off | exchange folder (must exist) |
 | `POLARION_MCP_HTTP` | | serve HTTP at this address, as `--http ADDR` |
 | `POLARION_MCP_AUTH_TOKEN` | (required for HTTP) | token clients must send, 16+ characters: `Authorization: Bearer <token>` or the URL `/mcp/<token>` |
@@ -347,6 +348,8 @@ tools = ["default", "baselines.query"]   # commands with a tool of their own; "d
 disable = ["*.delete", "polarion_describe"]   # switched off everywhere, polarion_call included
 output_schemas = true                # outputSchema on tools, structuredContent on results
 require_guides = "write"             # "write" (default), "all" or "none"
+renderers = "renderers.toml"         # the renderer file, relative to this file's folder;
+                                     # POLARION_RENDERERS and --renderers win
 ```
 
 The guide areas: `work-items` for work item commands; `documents`, `tests`, `plans` and `wiki` for theirs;

@@ -17,9 +17,11 @@ use std::sync::Once;
 use std::time::{Duration, Instant};
 
 use base64::Engine as _;
+use polarion_markdown::diagram::{self, DiagramFormat, DiagramKind, DiagramKinds};
 use polarion_markdown::{
-    DiagramAttachments, DiagramSources, RawHtml, ToHtmlOptions, ToMarkdownOptions, WorkItemIds,
-    mermaid, to_html, to_html_with_diagrams, to_markdown_report, to_markdown_with_diagrams,
+    DiagramAttachments, DiagramSource, DiagramSources, RawHtml, ToHtmlOptions, ToMarkdownOptions,
+    WorkItemIds, mermaid, to_html, to_html_with_diagrams, to_markdown_report,
+    to_markdown_with_diagrams,
 };
 
 /// Cases of [`rte_like_html_converts_to_a_fixpoint`].
@@ -209,12 +211,23 @@ fn difference(a: &str, b: &str) -> String {
     )
 }
 
+/// The diagram languages besides mermaid: d2 (SVG) and PlantUML (PNG).
+fn kinds() -> DiagramKinds {
+    [
+        DiagramKind::new("d2", DiagramFormat::Svg, "1").unwrap(),
+        DiagramKind::new("plantuml", DiagramFormat::Png, "").unwrap(),
+    ]
+    .into_iter()
+    .collect()
+}
+
 /// The options of the conversion back to HTML that go with `options` (no highlighting: its time
-/// budget can make the HTML depend on the machine).
+/// budget can make the HTML depend on the machine), with the diagram languages of [`kinds`].
 fn forward_options(options: &ToMarkdownOptions) -> ToHtmlOptions {
     ToHtmlOptions {
         work_items: options.work_items.clone(),
         highlight: false,
+        diagrams: kinds(),
         ..ToHtmlOptions::default()
     }
 }
@@ -227,7 +240,7 @@ struct Case {
     /// What the pieces are joined with.
     separator: &'static str,
     options: ToMarkdownOptions,
-    /// Markdown: mermaid blocks are written as images of attachments.
+    /// Markdown: diagram blocks are written as images of attachments.
     attach: bool,
 }
 
@@ -301,16 +314,32 @@ fn shrink(mut pieces: Vec<String>, fails: &dyn Fn(&[String]) -> bool) -> Vec<Str
     }
 }
 
-/// The diagram the generated images show.
+/// The mermaid diagram the generated images show.
 const DIAGRAM: &str = "graph TD\n    A-->B";
+
+/// The d2 diagram the generated images show.
+const D2_DIAGRAM: &str = "a -> b: hi";
 
 fn diagram_id() -> String {
     format!("1-{}", mermaid::diagram(DIAGRAM).file_name)
 }
 
+fn d2_file() -> String {
+    kinds().get("d2").unwrap().diagram(D2_DIAGRAM).file_name
+}
+
+fn d2_diagram_id() -> String {
+    format!("2-{}", d2_file())
+}
+
 /// The sources of the diagrams the generated HTML shows.
 fn diagram_sources() -> DiagramSources {
-    [(diagram_id(), DIAGRAM.to_owned())].into_iter().collect()
+    [
+        (diagram_id(), DiagramSource::mermaid(DIAGRAM)),
+        (d2_diagram_id(), DiagramSource::new("d2", D2_DIAGRAM)),
+    ]
+    .into_iter()
+    .collect()
 }
 
 fn check_html(html: &str, case: &Case) -> Result<(), Problem> {
@@ -351,7 +380,9 @@ fn check_html(html: &str, case: &Case) -> Result<(), Problem> {
 fn check_markdown(markdown: &str, case: &Case) -> Result<(), Problem> {
     let options = &case.options;
     let forward = forward_options(options);
-    let diagrams = guarded("mermaid::diagrams", || mermaid::diagrams(markdown))?;
+    let diagrams = guarded("diagram::diagrams", || {
+        diagram::diagrams(markdown, &forward.diagrams)
+    })?;
     let attachments: DiagramAttachments = if case.attach {
         diagrams
             .iter()
@@ -362,7 +393,12 @@ fn check_markdown(markdown: &str, case: &Case) -> Result<(), Problem> {
     };
     let sources: DiagramSources = diagrams
         .iter()
-        .map(|d| (format!("1-{}", d.file_name), d.source.clone()))
+        .map(|d| {
+            (
+                format!("1-{}", d.file_name),
+                DiagramSource::new(d.language.clone(), d.source.clone()),
+            )
+        })
         .collect();
     let html = guarded("to_html", || {
         to_html_with_diagrams(markdown, &forward, &attachments)
@@ -1024,7 +1060,7 @@ impl HtmlGen<'_> {
     }
 
     fn image(&mut self) {
-        match self.rng.below(5) {
+        match self.rng.below(6) {
             0 => {
                 let file = mermaid::diagram(DIAGRAM).file_name;
                 self.push(&format!(
@@ -1033,6 +1069,13 @@ impl HtmlGen<'_> {
                 ));
             }
             1 => {
+                let file = d2_file();
+                self.push(&format!(
+                    "<img src=\"workitemimg:{}\" title=\"{file}\" style=\"max-width: 650px;\"/>",
+                    d2_diagram_id()
+                ));
+            }
+            2 => {
                 let payload = base64::engine::general_purpose::STANDARD.encode(DIAGRAM);
                 self.push(&format!(
                     "<img src=\"https://mermaid.ink/img/{payload}\" style=\"max-width: 650px;\" />"
@@ -1283,10 +1326,14 @@ const MD_CODE_LINES: &[&str] = &[
 
 const MD_MATH_LINES: &[&str] = &["a^2 + b^2", "\\frac{1}{2}", "x", "\\sqrt{y}", "a & b \\\\"];
 
+/// Diagram blocks: the language, then the source.
 const MD_DIAGRAMS: &[&str] = &[
-    "graph TD\n    A-->B",
-    "graph LR\n    X-->Y\n    Y-->Z",
-    "sequenceDiagram\n    A->>B: hi",
+    "mermaid\ngraph TD\n    A-->B",
+    "mermaid\ngraph LR\n    X-->Y\n    Y-->Z",
+    "mermaid\nsequenceDiagram\n    A->>B: hi",
+    "d2\na -> b: hi",
+    "D2\nx: {\n  shape: circle\n}",
+    "plantuml\n@startuml\nA -> B: hi\n@enduml",
 ];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1357,8 +1404,9 @@ impl MarkdownGen<'_> {
                 lines
             }
             7 => {
-                let mut lines = vec!["```mermaid".to_owned()];
-                lines.extend(self.rng.pick(MD_DIAGRAMS).lines().map(str::to_owned));
+                let (language, source) = self.rng.pick(MD_DIAGRAMS).split_once('\n').unwrap();
+                let mut lines = vec![format!("```{language}")];
+                lines.extend(source.lines().map(str::to_owned));
                 lines.push("```".to_owned());
                 lines
             }
@@ -1680,7 +1728,18 @@ mod tools {
                 markdown.push_str(&text);
             }
         }
-        for shape in ["**", "| ", "> [!", "```mermaid", "- ", "$", "](", "#"] {
+        for shape in [
+            "**",
+            "| ",
+            "> [!",
+            "```mermaid",
+            "```d2",
+            "```plantuml",
+            "- ",
+            "$",
+            "](",
+            "#",
+        ] {
             assert!(markdown.contains(shape), "no {shape} in 400 cases");
         }
     }
