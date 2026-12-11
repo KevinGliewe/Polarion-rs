@@ -1397,8 +1397,9 @@ mod tests {
     fn commands_are_found_now() {
         let dir = std::env::current_exe().unwrap();
         let (dir, name) = (dir.parent().unwrap(), dir.file_name().unwrap());
-        // Relative to the file's folder, whatever the current directory is.
-        let relative = Path::new("x").join("..").join(name);
+        // Relative to the file's folder, whatever the current directory is. Through folders that
+        // exist: Unix resolves `x/..` only when `x` does, Windows by the text alone.
+        let relative = Path::new("..").join(dir.file_name().unwrap()).join(name);
         let found = resolve(relative.to_str().unwrap(), dir).unwrap();
         assert!(
             found.is_absolute() && found.is_file(),
