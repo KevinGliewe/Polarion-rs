@@ -1536,6 +1536,141 @@ async fn a_renderer_that_fails_stops_the_write_or_leaves_a_code_block() {
     );
 }
 
+/// The example renderer file with the real d2 (https://d2lang.com), which must be on `PATH`:
+/// `cargo test -p polarion-cli --test cli -- --ignored real_d2`. The SVG it uploaded is left in
+/// the temp folder (`polarion-cli-real-d2.svg`) to look at.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs d2 on PATH"]
+async fn real_d2_renders_through_the_example_renderer_file() {
+    use base64::Engine as _;
+    use polarion::polarion_markdown::DiagramKind;
+    use polarion::polarion_markdown::diagram::{self, DiagramFormat};
+
+    let file = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../examples/renderers/d2.toml");
+    let source = "user: User {shape: person}\nserver: Polarion\nuser -> server: writes Markdown\nattachments: Attachments {shape: cylinder}\nserver -> attachments: d2 diagram";
+    let markdown = format!("```d2\n{source}\n```\n");
+    // The example's revision is "1".
+    let name = DiagramKind::new("d2", DiagramFormat::Svg, "1")
+        .unwrap()
+        .diagram(source)
+        .file_name;
+    let id = format!("1-{name}");
+    let env = [
+        ("POLARION_WRITE_PROJECTS", "Sandbox"),
+        ("POLARION_RENDERERS", file.to_str().unwrap()),
+    ];
+
+    // One upload and one update: each runs in this session, not in one of its own.
+    let writes = server().await;
+    read(&writes, 1, &work_item(None, &[])).await;
+    read(&writes, 2, &work_item(None, &[(&id, &name)])).await;
+    mock(
+        &writes,
+        &["createAttachment>", &format!("fileName>{name}<")],
+        "<createAttachmentResponse/>",
+    )
+    .await;
+    mock(&writes, &["updateWorkItem>"], "<updateWorkItemResponse/>").await;
+    let run = polarion(
+        Some(&writes),
+        &env,
+        &[
+            "--json",
+            "items",
+            "set-description-markdown",
+            "Sandbox/SB-1",
+            "--markdown",
+            &markdown,
+        ],
+    )
+    .await;
+    assert_eq!(run.code, 0, "{}", run.stderr);
+    let update = run.json();
+    assert_eq!(update["diagrams"][0]["language"], "d2", "{update}");
+    assert_eq!(update["diagrams"][0]["attachment"], json!(id), "{update}");
+
+    let body = &bodies(&writes, "createAttachment").await[0];
+    assert_eq!(element(body, "trackeri:title"), "D2 diagram");
+    let data = base64::engine::general_purpose::STANDARD
+        .decode(element(body, "trackeri:data"))
+        .unwrap();
+    let svg = String::from_utf8(data.clone()).unwrap();
+    let saved = std::env::temp_dir().join("polarion-cli-real-d2.svg");
+    std::fs::write(&saved, &svg).unwrap();
+    eprintln!("d2's SVG as uploaded: {}", saved.display());
+    // d2's drawing, well-formed after sanitizing, with its fonts ("styled") and our source.
+    diagram::check_well_formed(&svg).unwrap();
+    for expected in ["<svg", "writes Markdown", "@font-face"] {
+        assert!(svg.contains(expected), "{expected}: {svg}");
+    }
+    assert!(!svg.contains("<script"), "{svg}");
+    let embedded = diagram::source_of(&svg).unwrap();
+    assert_eq!(
+        (embedded.language.as_str(), embedded.source.as_str()),
+        ("d2", source)
+    );
+
+    // Read back: the code block again, from the image.
+    let html = element(&bodies(&writes, "updateWorkItem").await[0], "types:content");
+    assert!(html.contains(&format!("workitemimg:{id}")), "{html}");
+    let reads = server().await;
+    read(
+        &reads,
+        1,
+        &work_item(Some(("text/html", &html)), &[(&id, &name)]),
+    )
+    .await;
+    mock(
+        &reads,
+        &["getAttachment>", &format!("attachmentId>{id}<")],
+        &format!(
+            "<getAttachmentResponse><getAttachmentReturn>{}</getAttachmentReturn></getAttachmentResponse>",
+            base64::engine::general_purpose::STANDARD.encode(&data)
+        ),
+    )
+    .await;
+    let run = polarion(
+        Some(&reads),
+        &env,
+        &["items", "description-markdown", "Sandbox/SB-1"],
+    )
+    .await;
+    assert_eq!(run.code, 0, "{}", run.stderr);
+    assert_eq!(run.stdout, markdown);
+
+    // A source d2 cannot parse stops the write; what d2 printed stays out of the error.
+    let refused = server().await;
+    read(&refused, 1, &work_item(None, &[])).await;
+    let run = polarion(
+        Some(&refused),
+        &env,
+        &[
+            "--json",
+            "items",
+            "set-description-markdown",
+            "Sandbox/SB-1",
+            "--markdown",
+            "```d2\na -> {\n```\n",
+        ],
+    )
+    .await;
+    assert_eq!(run.code, 1, "{}", run.stderr);
+    let (logged, last) = run.stderr.trim().rsplit_once('\n').unwrap();
+    let error: Value = serde_json::from_str(last).unwrap();
+    let message = error["error"]["message"].as_str().unwrap();
+    assert!(
+        message.starts_with("d2 diagram (a -> {) could not be rendered: the renderer failed"),
+        "{message}"
+    );
+    assert!(!message.contains("err:"), "{message}");
+    assert!(
+        logged.starts_with("polarion: the d2 renderer failed"),
+        "{}",
+        run.stderr
+    );
+    eprintln!("d2 on a broken source:\n{}", run.stderr);
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn an_empty_renderer_file_variable_is_not_set() {
     // What `-e POLARION_RENDERERS=` or a profile's `${POLARION_RENDERERS-}` passes on: no

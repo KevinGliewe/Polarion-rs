@@ -288,8 +288,8 @@ compiled and does no I/O; only merman needs the feature `mermaid`.
   `fixed_size` is not applied: a program sizes its SVG itself. What this costs: links in a diagram lead nowhere,
   remote images and icons disappear, labels a tool writes as HTML in a `foreignObject` are gone, and under
   `strict` the text falls back to the viewer's fonts. The fixtures in `tests/fixtures/diagrams/` have the shape of
-  d2 0.7, Graphviz 2.43 and PlantUML output (d2's built by hand from its documented output, no d2 binary was at
-  hand).
+  d2 0.7 (built by hand from its documented output), Graphviz 2.43 and PlantUML output; `d2-0.11.svg` is what
+  d2 0.11.0 wrote (fonts as `data:font/woff2` URLs, a link, a tooltip).
 
 ### Renderers
 

@@ -4,8 +4,9 @@
 #   polarion --renderers examples/renderers/d2.toml mcp
 #
 # The file is loaded at startup: an unknown key, a value out of range or a `command` that is not
-# found stops the CLI command or the MCP server. A starting point, not run against a real d2 by
-# the tests of this repository (they check its keys only): try it on a test work item first.
+# found stops the CLI command or the MCP server. Run against d2 0.11.0 on Windows by an ignored
+# test (`cargo test -p polarion-cli --test cli -- --ignored real_d2`, d2 on PATH), against a mock
+# server: try it on a test work item before you use it on real ones.
 #
 # d2 runs with the rights of this process, on a source whoever writes the Markdown chooses (over
 # MCP, the agent). Keep it from the network and from files (see "Security" in docs/markdown.md):
@@ -30,7 +31,7 @@ args = ["--bundle=false", "--theme=0", "--pad=10", "-", "{output}"]
 input = "stdin"
 output = "file"
 format = "svg"
-# d2 embeds its fonts as `@font-face` data URLs (`data:application/font-woff;base64,...`):
+# d2 embeds its fonts as `@font-face` data URLs (`data:font/woff2;base64,...` since 0.11):
 # "styled" keeps them, "strict" strips them (the text then falls back to the viewer's fonts).
 svg = "styled"
 timeout = "20s"
