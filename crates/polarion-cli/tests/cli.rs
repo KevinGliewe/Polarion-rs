@@ -1500,7 +1500,7 @@ async fn a_renderer_that_fails_stops_the_write_or_leaves_a_code_block() {
          allow-unrendered writes it as a code block"
     );
     assert!(
-        logged.starts_with("polarion: the d2 renderer failed (exit code: 3); it printed:\n")
+        logged.starts_with("polarion: the d2 renderer failed (exit code 3); it printed:\n")
             && logged.contains(&format!("{STDERR_MARKER}: cannot parse secret -> leak")),
         "{}",
         run.stderr

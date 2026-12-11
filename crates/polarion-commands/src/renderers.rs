@@ -893,9 +893,15 @@ impl Program {
                 Stderr::Show => Some(printed),
                 Stderr::Hide => {
                     if !printed.is_empty() {
+                        // Worded alike everywhere (`ExitStatus` shows "exit code" on Windows,
+                        // "exit status" on Unix).
+                        let exit = match status.code() {
+                            Some(code) => format!("exit code {code}"),
+                            None => "no exit code: ended by a signal".to_owned(),
+                        };
                         // Only to this process's own standard error, never standard output.
                         eprintln!(
-                            "{log_prefix}: the {} renderer failed ({status}); it printed:\n{printed}",
+                            "{log_prefix}: the {} renderer failed ({exit}); it printed:\n{printed}",
                             self.language
                         );
                     }
