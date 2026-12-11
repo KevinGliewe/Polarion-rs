@@ -113,7 +113,7 @@ impl RendererSettings {
         Self::default()
     }
 
-    /// The renderers of a renderer file (see the [module](self) for its keys). A file that
+    /// The renderers of a renderer file (its keys: "Diagram renderers" in the README). A file that
     /// cannot be read, an unknown key, a value out of range, a command that is not found and (on
     /// Unix) a system that could not kill the processes a renderer starts are `config` errors
     /// naming the file.
