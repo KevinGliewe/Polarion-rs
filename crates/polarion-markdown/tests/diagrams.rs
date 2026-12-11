@@ -3,7 +3,7 @@
 //! it (sanitize, embed the source, check), and reading the source back from SVG and PNG.
 //!
 //! Fixtures (`tests/fixtures/diagrams/`): `d2.svg`, `graphviz.svg` and `plantuml.svg` have the
-//! shape these tools write. No d2 binary was at hand: `d2.svg` is built by hand after d2 0.7's
+//! shape these tools write. `d2-0.11.svg` is what d2 0.11.0 wrote; `d2.svg` is built by hand after d2 0.7's
 //! documented output (`d2renderers/d2svg`): an outer `svg` around a nested one, the fonts as
 //! `data:application/font-woff` URLs in `@font-face` rules, styles in CDATA sections, classes
 //! with base64 names, markers, a mask, a link, a tooltip and icons (a bundled data URL and a
@@ -83,6 +83,47 @@ fn d2_under_both_policies() {
             svg.contains("font-family: \"d2-2755373430-font-bold\";"),
             "{svg}"
         );
+    }
+}
+
+/// What d2 0.11.0 really writes (`d2-0.11.svg`, from `d2 --bundle=false --theme=0 --pad=10 - out.svg`
+/// with the source below): fonts as `data:font/woff2` URLs, a link and a tooltip.
+#[test]
+fn d2_0_11_output_under_both_policies() {
+    const D2_0_11: &str = include_str!("fixtures/diagrams/d2-0.11.svg");
+    let source = "a: Start {tooltip: \"a & b\"}\nb: Docs {link: https://d2lang.com}\na -> b: hi";
+    for policy in [SvgPolicy::Strict, SvgPolicy::Styled] {
+        let svg = finish(D2_0_11, &kind("d2", policy), source).unwrap_or_else(|e| panic!("{e}"));
+        assert_eq!(
+            diagram::source_of(&svg),
+            Some(DiagramSource::new("d2", source)),
+            "{policy:?}"
+        );
+        assert!(
+            svg.starts_with("<svg xmlns=\"http://www.w3.org/2000/svg\" xmlns:xlink=\"http://www.w3.org/1999/xlink\" data-d2-version=\"v0.11.0\""),
+            "{svg}"
+        );
+        assert!(!svg.contains("<?xml"), "{svg}");
+        for kept in [
+            "<title>a &amp; b</title>",
+            ">Start</text>",
+            ">Docs</text>",
+            ">hi</text>",
+        ] {
+            assert!(svg.contains(kept), "{policy:?}: {kept}\n{svg}");
+        }
+        // The link points into the diagram (the URL stays in the embedded source alone).
+        assert!(
+            svg.contains("<a href=\"#\" xlink:href=\"#\"><g"),
+            "{policy:?}: {svg}"
+        );
+        assert!(!svg.contains("href=\"https:"), "{policy:?}: {svg}");
+        let fonts = svg.matches("@font-face").count();
+        let woff2 = svg.matches("data:font/woff2;base64,").count();
+        match policy {
+            SvgPolicy::Strict => assert_eq!((fonts, woff2), (0, 0), "{svg}"),
+            SvgPolicy::Styled => assert_eq!((fonts, woff2), (2, 2), "{svg}"),
+        }
     }
 }
 

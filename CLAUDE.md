@@ -2,7 +2,8 @@
 
 Rust workspace: `crates/polarion-soap` (generated SOAP client),
 `crates/polarion` (hand-written library on top of `polarion-soap`), `crates/polarion-markdown` (pure Markdown ↔
-Polarion rich text conversion, mermaid diagrams as SVG), `crates/polarion-commands` (every library method
+Polarion rich text conversion, mermaid diagrams as SVG, custom highlighting grammars, other diagram languages' images),
+`crates/polarion-commands` (every library method
 as a typed command DTO; macros in `crates/polarion-commands-derive`), `crates/polarion-cli` (the one binary,
 `polarion`) and `crates/polarion-mcp` (the MCP server, a library that `polarion mcp` runs), both built from the
 command catalog, `xtask` (code generators).
@@ -36,7 +37,9 @@ The repository is English only: code, comments, docs and commit messages.
   `restricted.rs` and in `ALLOWED`, same class) or `NEVER` with a reason; `every_write_operation_is_classified` fails
   otherwise.
   Markdown descriptions (`markdown.rs`, feature `markdown`): the guard comes first; every new diagram is rendered, then
-  uploaded, before `updateWorkItem`; pruning deletes only this work item's diagram attachments the old description showed.
+  uploaded, before `updateWorkItem`; pruning deletes only this work item's diagram attachments the old description showed
+  (for a configured language, only those with its kind's title). Languages other than mermaid are rendered through the
+  `DiagramRenderer` trait (`Renderers`, `RenderLimits` per write, a deadline per render); the library runs no programs.
   A library operation of more than one SOAP write sends them through `Polarion::atomic` (`atomic.rs`): one transaction
   in a Polarion session of its own (`own_session`, a `transaction_only` SOAP client sharing the write policy and filter),
   run in a spawned task; guards, conversions and reads come first, on the client. Fields a create request cannot carry
@@ -56,7 +59,12 @@ The repository is English only: code, comments, docs and commit messages.
   (`JsonObject`/`JsonValue`, typed in `values.rs`). JSON parsing (unknown keys refused, lenient scalars) is
   `parse_as` in `command.rs`. The macros live in `crates/polarion-commands-derive`. `tests/coverage.rs` fails when a
   public library method has no command: **a new library method needs a command**. Write commands set `write` and
-  rely on the library's guard.
+  rely on the library's guard. The operator's Markdown settings live on the `Context`: `syntaxes.rs` (custom grammars
+  from `POLARION_SYNTAXES`/`--syntaxes`, loaded at the first Markdown write) and `renderers.rs` (the renderer file from
+  `POLARION_RENDERERS`/`--renderers`/the MCP config's `renderers`: `ProcessRenderer` runs a configured program without a
+  shell, in a temp dir with a cleared environment, killing its process tree on timeout; shared fake renderer for tests
+  in `tests/support/`). Only the operator names these files and programs, never Markdown or tool arguments; the MCP
+  server refuses them inside the exchange folder.
 - `polarion-cli` and `polarion-mcp` contain no Polarion logic: the clap tree (`cli.rs`) and the MCP tools
   (`server.rs`) are generated from the catalog. `polarion mcp` is the hand-written `Top::Mcp` in `cli.rs`; the
   non-async `main` hands it to `polarion_mcp::run` (`lib.rs`; `run` and `HELP` are the crate's whole public API),
@@ -85,7 +93,11 @@ The repository is English only: code, comments, docs and commit messages.
   `reverse/` (HTML → Markdown) and updated fixtures and golden files (`UPDATE_GOLDEN=1`); `docs/markdown.md` is the spec.
   Hand-built comrak trees must pass `validate()`: never an empty `Code` (the writer panics), missing escapes go in as
   `Raw` (a hand-built `Escaped` writes nothing). A change to the default theme or the SVG embedding needs a new
-  `mermaid::PROFILE` (it is part of every diagram's hash and attachment name).
+  `mermaid::PROFILE` (it is part of every diagram's hash and attachment name); for configured languages that is
+  `diagram::PROFILE` (`diagram/`: `DiagramKind` naming and hashing, source embedding in SVG `<metadata>` and the PNG
+  `iTXt` chunk, `sanitize_svg` with `SvgPolicy`). Custom `.sublime-syntax` grammars are `syntaxes.rs` (`Syntaxes`,
+  feature `custom-syntaxes`; refused at load: include cycles, unresolved includes/embeds, the names `math`/`mermaid`);
+  highlighting has a per-document time and size budget in `highlight.rs`.
 - Architecture docs are in `docs/` (Markdown with Mermaid diagrams; README.md covers usage). The diagrams name real
   functions, types and files: when you change a mechanism a page shows, update the page in the same change.
 - Releases: a semver tag runs `.github/workflows/release.yml` (`docs/releasing.md`): the GitHub release as a draft (an existing
@@ -100,7 +112,7 @@ The repository is English only: code, comments, docs and commit messages.
   `docker.yml` and `scheduled.yml` are pinned to commits (`.github/dependabot.yml` moves the pins);
   `scheduled.yml` checks advisories and licenses monthly (`deny.toml`: a new dependency license must be added to
   its allow-list).
-- Before pushing: `cargo xtask codegen --check && cargo fmt --all --check && cargo clippy --workspace --all-targets && cargo test --workspace && cargo test -p polarion-markdown --no-default-features && cargo check -p polarion` (CI also runs the last two: the conversion without mermaid and highlighting, the library without markdown).
+- Before pushing: `cargo xtask codegen --check && cargo fmt --all --check && cargo clippy --workspace --all-targets && cargo test --workspace && cargo test -p polarion-markdown --no-default-features && cargo test -p polarion-markdown && cargo check -p polarion` (CI also runs the last three: the conversion without mermaid and highlighting, the conversion alone with its default features, the library without markdown).
 - Live tests: a real server, production included, is written to only by the live suite
   (`crates/polarion/tests/live.rs`, the CLI's and the MCP server's `tests/live.rs`, the bootstrap
   `crates/polarion/examples/live_fixtures.rs`, sharing `crates/polarion/tests/live_support.rs`), only to its fixtures,

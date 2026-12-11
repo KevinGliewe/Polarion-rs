@@ -333,8 +333,9 @@ title = "D2 diagram"           # the attachments' title (default "<language> dia
 stderr = "hide"                # "hide" (default) | "show": what the program printed, in the error
 ```
 
-Samples to start from, each with the hardening its tool needs (not run against the real tools by this repository's
-tests, which check their keys only):
+Samples to start from, each with the hardening its tool needs. `d2.toml` was run against d2 0.11.0 on Windows (an
+ignored test, `cargo test -p polarion-cli --test cli -- --ignored real_d2`, with d2 on `PATH`); the other two were
+not run against their tools (the tests check their keys only):
 
 | File | Fence name | Program | Hardening |
 |---|---|---|---|
@@ -1034,8 +1035,9 @@ The live write tier, the CLI and MCP tiers and the bootstrap (see [docs/testing.
   `items export-description`.
 - Diagrams of other languages ([renderer files](#diagram-renderers)): PNG diagram attachments (with their `iTXt`
   chunk), and the sanitized SVGs of external tools with their embedded fonts (d2's `@font-face` data URLs), in
-  Polarion's view and in PDF and Word exports; reading such attachments back. The runner is tested with a fake
-  renderer only: the sample files have not been run against d2, Graphviz or PlantUML.
+  Polarion's view and in PDF and Word exports; reading such attachments back from a real server. The runner is
+  tested with a fake renderer, and with d2 0.11.0 against wiremock on Windows only; the Graphviz and PlantUML
+  samples have not been run against their tools.
 - A commit without an answer (`CommitUncertain`), and the cleanup of a session of its own after a cancelled call
   (it finishes in a spawned task) or a runtime shutdown (the server times it out).
 
