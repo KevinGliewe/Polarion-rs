@@ -9,7 +9,9 @@
 //! raw HTML, where it would change.
 //!
 //! Features: `mermaid` (default) renders diagrams to SVG ([`mermaid::render_svg`]); `highlight`
-//! (default) highlights fenced code that names its language.
+//! (default) highlights fenced code that names its language; `custom-syntaxes` (not default)
+//! adds grammars of other languages to it, Sublime Text `.sublime-syntax` files loaded at runtime
+//! ([`Syntaxes::with_sublime_syntaxes`], [`ToHtmlOptions::syntaxes`]).
 //!
 //! Lossy: footnotes, definition lists, loose lists of single paragraphs, `:--` alignment,
 //! directives, HTML comments and other spellings of a construct come back in canonical form (see
@@ -25,6 +27,7 @@ mod parse;
 mod refs;
 mod reverse;
 mod styles;
+mod syntaxes;
 
 use std::collections::BTreeMap;
 
@@ -32,6 +35,7 @@ pub use options::{RawHtml, ToHtmlOptions, ToMarkdownOptions, WorkItemIds};
 pub use refs::{attachment_file_name, attachment_refs, diagram_refs, image_refs, image_urls};
 #[doc(hidden)]
 pub use reverse::Report;
+pub use syntaxes::{SyntaxError, Syntaxes};
 
 /// Attachment id by diagram file name (`mermaid-<hash>.svg`, see [`mermaid::Diagram`]).
 pub type DiagramAttachments = BTreeMap<String, String>;

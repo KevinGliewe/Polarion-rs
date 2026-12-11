@@ -824,8 +824,10 @@ fn work_item_ids(prefixes: &[String]) -> Result<Option<WorkItemIds>> {
     )))
 }
 
-/// The options of the Markdown writes; fenced code is highlighted.
+/// The options of the Markdown writes; fenced code is highlighted, with the context's grammars
+/// (loaded now if they were not).
 fn write_options(
+    cx: &Context<'_>,
     id_prefixes: &[String],
     keep_orphans: bool,
     allow_unrendered: bool,
@@ -834,6 +836,7 @@ fn write_options(
         work_items: work_item_ids(id_prefixes)?,
         keep_orphans,
         allow_unrendered,
+        syntaxes: cx.markdown.syntaxes()?,
         ..MarkdownWriteOptions::default()
     })
 }
@@ -1130,8 +1133,12 @@ impl Run for SetDescriptionMarkdown {
     type Output = polarion::MarkdownUpdate;
 
     async fn run(self, cx: &Context<'_>) -> Result<Self::Output> {
-        let mut options =
-            write_options(&self.id_prefixes, self.keep_orphans, self.allow_unrendered)?;
+        let mut options = write_options(
+            cx,
+            &self.id_prefixes,
+            self.keep_orphans,
+            self.allow_unrendered,
+        )?;
         let item = self.item.resolve(cx)?;
         let (markdown, images) = markdown_input(cx, self.markdown, self.file.as_ref())?;
         options.images = images;
@@ -1168,7 +1175,7 @@ impl Run for AppendDescriptionMarkdown {
     type Output = polarion::MarkdownUpdate;
 
     async fn run(self, cx: &Context<'_>) -> Result<Self::Output> {
-        let mut options = write_options(&self.id_prefixes, false, self.allow_unrendered)?;
+        let mut options = write_options(cx, &self.id_prefixes, false, self.allow_unrendered)?;
         let item = self.item.resolve(cx)?;
         let (markdown, images) = markdown_input(cx, self.markdown, self.file.as_ref())?;
         options.images = images;
@@ -2285,21 +2292,41 @@ mod tests {
             crate::parse_as(json!({"item": "P-1", "id-prefixes": "mp"})).unwrap();
         assert!(read.options().is_err());
 
+        let polarion =
+            polarion::Polarion::builder("http://localhost:9", polarion::Auth::Token("t".into()))
+                .build()
+                .unwrap();
+        let cx = Context::new(&polarion, None);
         assert_eq!(
-            write_options(&[], false, false).unwrap(),
+            write_options(&cx, &[], false, false).unwrap(),
             MarkdownWriteOptions::default()
         );
-        assert!(write_options(&strings(&["mp"]), false, false).is_err());
+        assert!(write_options(&cx, &strings(&["mp"]), false, false).is_err());
         assert_eq!(
-            write_options(&strings(&["*"]), true, true).unwrap(),
+            write_options(&cx, &strings(&["*"]), true, true).unwrap(),
             MarkdownWriteOptions {
                 work_items: Some(WorkItemIds::Any),
                 highlight: true,
+                syntaxes: polarion::polarion_markdown::Syntaxes::default(),
                 keep_orphans: true,
                 allow_unrendered: true,
                 images: Vec::new(),
             }
         );
+
+        // The context's grammars, loaded by the first write that needs them; a grammar that
+        // does not load fails the write, not the context.
+        let d2 = std::path::PathBuf::from(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../polarion-markdown/tests/fixtures/syntaxes/d2.sublime-syntax"
+        ));
+        let settings = crate::MarkdownSettings::new(vec![d2]);
+        let options = write_options(&cx.with_markdown(&settings), &[], false, false).unwrap();
+        assert_eq!(options.syntaxes.custom_languages(), ["d2", "d2lang"]);
+        assert_eq!(options.syntaxes, settings.syntaxes().unwrap());
+        let broken = crate::MarkdownSettings::new(vec!["no-such.sublime-syntax".into()]);
+        let e = write_options(&cx.with_markdown(&broken), &[], false, false).unwrap_err();
+        assert_eq!(e.code, "config");
     }
 
     #[test]

@@ -32,6 +32,7 @@ const VARS: &[&str] = &[
     "POLARION_MCP_ALLOW_UNAUTHENTICATED",
     "POLARION_MCP_ALLOWED_ORIGINS",
     "POLARION_MCP_ALLOWED_HOSTS",
+    "POLARION_SYNTAXES",
 ];
 
 fn envelope(header: &str, body: &str) -> String {
@@ -1141,6 +1142,99 @@ async fn a_markdown_file_is_written_with_its_images() {
         untouched.received_requests().await.unwrap().is_empty(),
         "nothing may be sent, not even a login"
     );
+}
+
+/// A grammar of `polarion-markdown/tests/fixtures/syntaxes`.
+fn grammar(name: &str) -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../polarion-markdown/tests/fixtures/syntaxes")
+        .join(name)
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn markdown_writes_highlight_with_the_configured_grammars() {
+    let dir = TempDir::new("syntaxes");
+    std::fs::copy(
+        grammar("d2.sublime-syntax"),
+        dir.0.join("d2.sublime-syntax"),
+    )
+    .unwrap();
+    let broken = TempDir::new("syntaxes-broken");
+    let bad = broken.0.join("bad.sublime-syntax");
+    std::fs::copy(grammar("bad-regex.sublime-syntax"), &bad).unwrap();
+    let args = [
+        "items",
+        "set-description-markdown",
+        "Sandbox/SB-1",
+        "--markdown",
+        "```d2\na -> b # x\n```",
+    ];
+
+    // A folder in POLARION_SYNTAXES: its grammars highlight the code of their languages.
+    let writes = server().await;
+    read(&writes, 1, &work_item(None, &[])).await;
+    mock(&writes, &["updateWorkItem>"], "<updateWorkItemResponse/>").await;
+    let run = polarion(
+        Some(&writes),
+        &[
+            ("POLARION_WRITE_PROJECTS", "Sandbox"),
+            ("POLARION_SYNTAXES", dir.0.to_str().unwrap()),
+        ],
+        &args,
+    )
+    .await;
+    assert_eq!(run.code, 0, "{}", run.stderr);
+    let update = &bodies(&writes, "updateWorkItem").await[0];
+    assert!(
+        update.contains(r#"<pre class="language-d2" style="margin-left: 40px; font-family: 'Courier New', Courier, monospace;"><span style=""#),
+        "{update}"
+    );
+
+    // A grammar that does not load fails the Markdown writes, before anything is sent; `--syntaxes`
+    // wins over the environment.
+    let untouched = MockServer::start().await;
+    let run = polarion(
+        Some(&untouched),
+        &[
+            ("POLARION_WRITE_PROJECTS", "Sandbox"),
+            ("POLARION_SYNTAXES", dir.0.to_str().unwrap()),
+        ],
+        &[
+            &["--json", "--syntaxes", bad.to_str().unwrap()][..],
+            &args[..],
+        ]
+        .concat(),
+    )
+    .await;
+    assert_eq!(run.code, 1, "{}", run.stderr);
+    let error: Value = serde_json::from_str(run.stderr.trim()).unwrap();
+    assert_eq!(error["error"]["code"], "config", "{error}");
+    let message = error["error"]["message"].as_str().unwrap();
+    assert!(
+        message.starts_with(&format!("POLARION_SYNTAXES: {}: ", bad.display())),
+        "{message}"
+    );
+    assert!(
+        untouched.received_requests().await.unwrap().is_empty(),
+        "nothing may be sent, not even a login"
+    );
+
+    // Other commands never read the grammars.
+    let reads = server().await;
+    mock(
+        &reads,
+        &["getWorkItemByIdsWithFields>"],
+        &work_item(Some(("text/html", HTML)), &[]),
+    )
+    .await;
+    let run = polarion(
+        Some(&reads),
+        &[("POLARION_SYNTAXES", broken.0.to_str().unwrap())],
+        &["items", "description-markdown", "Sandbox/SB-1"],
+    )
+    .await;
+    assert_eq!(run.code, 0, "{}", run.stderr);
+    assert_eq!(run.stdout, MARKDOWN);
 }
 
 #[tokio::test(flavor = "multi_thread")]

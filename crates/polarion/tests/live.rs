@@ -848,7 +848,7 @@ fn round_trip(report: &mut Report, id: &str, html: &str, ids: &WorkItemIds) {
             &converted.markdown,
             &ToHtmlOptions {
                 work_items: ids.clone(),
-                highlight: true,
+                ..ToHtmlOptions::default()
             },
         );
         let again = md::to_markdown(&back, &options);
@@ -1699,7 +1699,7 @@ async fn a_markdown(report: &mut Report, g: &Gate, token: &str) -> Result<(), St
         &with_diagram,
         &ToHtmlOptions {
             work_items: WorkItemIds::Prefixes(vec![prefix]),
-            highlight: true,
+            ..ToHtmlOptions::default()
         },
         &attachments,
     );
@@ -3023,7 +3023,7 @@ fn the_markdown_of_the_write_tier_reads_back_exactly() {
         &text,
         &ToHtmlOptions {
             work_items: ids.clone(),
-            highlight: true,
+            ..ToHtmlOptions::default()
         },
         &attachments,
     );

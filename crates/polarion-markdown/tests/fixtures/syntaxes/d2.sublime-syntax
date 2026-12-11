@@ -1,0 +1,33 @@
+%YAML 1.2
+---
+# A small grammar for D2 diagrams (https://d2lang.com) with standard scope names, which the
+# InspiredGitHub theme colors. A `|js ... |` block embeds the built-in JavaScript grammar.
+name: D2 Diagram
+file_extensions: [d2]
+hidden_file_extensions: [d2lang]
+scope: source.d2
+contexts:
+  main:
+    - match: '#.*$'
+      scope: comment.line.number-sign.d2
+    - match: '"'
+      push: string
+    - match: '\b[0-9]+(\.[0-9]+)?\b'
+      scope: constant.numeric.d2
+    - match: '<->|->|<-|--'
+      scope: keyword.operator.d2
+    - match: '\|js\b'
+      scope: punctuation.section.embedded.begin.d2
+      embed: scope:source.js
+      embed_scope: source.js.embedded.d2
+      escape: '\|'
+      escape_captures:
+        0: punctuation.section.embedded.end.d2
+    - match: '\b[A-Za-z_][A-Za-z0-9_]*(?=\s*:)'
+      scope: entity.name.tag.d2
+  string:
+    - meta_scope: string.quoted.double.d2
+    - match: '\\.'
+      scope: constant.character.escape.d2
+    - match: '"'
+      pop: true

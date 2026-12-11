@@ -6,6 +6,13 @@ all-features = true
 
 [advisories]
 version = 2
+# Unmaintained crates syntect needs; no newer syntect (5.3.0 is the latest) drops them. yaml-rust parses
+# the `.sublime-syntax` grammars of `custom-syntaxes`, which come from the operator (POLARION_SYNTAXES),
+# never from a client; bincode loads the syntax and theme dumps compiled into the binary.
+ignore = [
+    { id = "RUSTSEC-2024-0320", reason = "yaml-rust: syntect's yaml-load (custom-syntaxes); grammars come from the operator only" },
+    { id = "RUSTSEC-2025-0141", reason = "bincode: syntect's dump loading of its built-in syntaxes and themes" },
+]
 
 [licenses]
 version = 2

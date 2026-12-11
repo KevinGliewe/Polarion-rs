@@ -564,6 +564,7 @@ async fn highlighting_can_be_turned_off() {
         let options = ToHtmlOptions {
             work_items: WorkItemIds::Prefixes(vec!["SB".into()]),
             highlight,
+            ..ToHtmlOptions::default()
         };
         md::to_html(markdown, &options)
     };
@@ -575,6 +576,76 @@ async fn highlighting_can_be_turned_off() {
     );
     #[cfg(feature = "highlight")]
     assert_ne!(html(true), html(false));
+}
+
+/// Code in a language of a custom grammar is highlighted with it; `highlight: false` still
+/// turns highlighting off.
+#[cfg(feature = "custom-syntaxes")]
+#[tokio::test]
+async fn custom_grammars_highlight_their_languages() {
+    use polarion::polarion_markdown::Syntaxes;
+
+    let server = session_server().await;
+    let item = sandbox("SB-1");
+    Mock::given(path(TRACKER))
+        .and(body_string_contains("getWorkItemByIdsWithFields>"))
+        .respond_with(xml(&work_item(&item, None, &[])))
+        .expect(2)
+        .mount(&server)
+        .await;
+    Mock::given(path(TRACKER))
+        .and(body_string_contains("updateWorkItem>"))
+        .respond_with(xml("<updateWorkItemResponse/>"))
+        .expect(2)
+        .mount(&server)
+        .await;
+
+    let syntaxes = Syntaxes::with_sublime_syntaxes([(
+        "d2.sublime-syntax",
+        include_str!("../../polarion-markdown/tests/fixtures/syntaxes/d2.sublime-syntax"),
+    )])
+    .unwrap();
+    let markdown = "```d2\n# shapes\na -> b\n```\n";
+    let polarion = writer(&server);
+    for highlight in [true, false] {
+        let options = MarkdownWriteOptions {
+            highlight,
+            syntaxes: syntaxes.clone(),
+            ..set_options()
+        };
+        polarion
+            .items()
+            .set_description_markdown(&item, markdown, &options)
+            .await
+            .unwrap();
+    }
+
+    let updates = bodies(&server, "updateWorkItem").await;
+    let highlighted = sent(&item, &updates[0]).1;
+    assert_eq!(
+        highlighted,
+        md::to_html(
+            markdown,
+            &ToHtmlOptions {
+                work_items: WorkItemIds::Prefixes(vec!["SB".into()]),
+                syntaxes,
+                ..ToHtmlOptions::default()
+            }
+        )
+    );
+    assert!(
+        highlighted.starts_with(&format!(
+            r#"<pre class="language-d2" style="{PRE}"><span style=""#
+        )),
+        "{highlighted}"
+    );
+    assert_eq!(
+        sent(&item, &updates[1]).1,
+        format!(
+            r#"<pre class="language-d2" style="{PRE}"># shapes{}a -&gt; b</pre>"#,
+            "\n"
+        )
+    );
 }
 
 #[tokio::test]

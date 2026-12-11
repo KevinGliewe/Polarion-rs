@@ -1,0 +1,10 @@
+%YAML 1.2
+---
+# Pushes the grammar of a scope no loaded syntax has.
+name: Unlinked
+file_extensions: [unlinked]
+scope: source.unlinked
+contexts:
+  main:
+    - match: '<<'
+      push: scope:source.nope

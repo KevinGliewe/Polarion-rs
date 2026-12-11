@@ -1,0 +1,10 @@
+%YAML 1.2
+---
+# Claims `dup` too, as its name.
+name: DUP
+file_extensions: [dupb]
+scope: source.dup-b
+contexts:
+  main:
+    - match: 'b'
+      scope: keyword.dup-b

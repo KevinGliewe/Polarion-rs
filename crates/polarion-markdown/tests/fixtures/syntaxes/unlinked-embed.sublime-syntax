@@ -1,0 +1,11 @@
+%YAML 1.2
+---
+# Embeds the grammar of a scope no loaded syntax has, which syntect would highlight as plain text.
+name: Unlinked Embed
+file_extensions: [unlinkedembed]
+scope: source.unlinked-embed
+contexts:
+  main:
+    - match: '<<'
+      embed: scope:source.nope
+      escape: '>>'

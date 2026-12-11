@@ -32,6 +32,8 @@ markdown = ["dep:polarion-markdown"]
 mermaid = ["markdown", "polarion-markdown/mermaid"]
 # Syntax highlighting of fenced code in Markdown that names its language.
 highlight = ["markdown", "polarion-markdown/highlight"]
+# Custom `.sublime-syntax` grammars for it (`MarkdownWriteOptions::syntaxes`).
+custom-syntaxes = ["highlight", "polarion-markdown/custom-syntaxes"]
 
 [dev-dependencies]
 # Decoding the attachments the Markdown tests upload.

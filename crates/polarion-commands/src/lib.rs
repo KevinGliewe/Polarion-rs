@@ -28,6 +28,7 @@ mod config;
 mod error;
 mod files;
 mod output;
+mod syntaxes;
 mod values;
 mod view;
 
@@ -55,10 +56,11 @@ pub use arg::{
     LinkArg, OslcLinkArg, PathArg, PlanArg, QueryArgs, RevisionArg, RichText, TextArg,
 };
 pub use command::{CommandInfo, Context, Entry, Run, output_schema_of, parse_as, schema_of};
-pub use config::{Config, WriteTarget, split_list, split_targets};
+pub use config::{Config, WriteTarget, split_list, split_paths, split_targets};
 pub use error::{CommandError, Result};
 pub use files::LocalFiles;
 pub use output::{Changed, Done, Download};
+pub use syntaxes::MarkdownSettings;
 pub use values::infer;
 pub use view::*;
 

@@ -9,7 +9,8 @@
 //! `POLARION_URL`, `POLARION_TOKEN` (or `POLARION_USER` and `POLARION_PASSWORD`),
 //! `POLARION_PROJECT`, `POLARION_INSECURE`, and for writes `POLARION_WRITE_PROJECTS` /
 //! `POLARION_ALLOW_GLOBAL_WRITES` (read-only without them) or `POLARION_WRITE_TARGETS` (only
-//! the objects it names; set, even empty, it overrides the other two). Which tools are offered,
+//! the objects it names; set, even empty, it overrides the other two), and `POLARION_SYNTAXES`
+//! (grammars for highlighting code in Markdown, loaded at startup). Which tools are offered,
 //! and which commands need their area's guide first, comes from the optional config file
 //! (`--config FILE` or `POLARION_MCP_CONFIG`), `POLARION_MCP_TOOLS` and
 //! `POLARION_MCP_REQUIRE_GUIDES`.
@@ -24,7 +25,7 @@ mod stdio;
 use std::path::PathBuf;
 use std::process::ExitCode;
 
-use polarion_commands::Config;
+use polarion_commands::{Config, MarkdownSettings};
 
 use crate::config::Selection;
 use crate::server::{PolarionMcp, Transport};
@@ -70,6 +71,11 @@ Environment (the connection also as options, see `polarion --help`):
                                   over the file
   POLARION_MCP_FILES=DIR          exchange folder: attachments and PDFs saved there (save_as),
                                   uploads read from there (data-file)
+  POLARION_SYNTAXES=PATHS         .sublime-syntax grammars for highlighting fenced code in the
+                                  Markdown writes (also --syntaxes): folders (their
+                                  *.sublime-syntax files) and files, a path list (; on Windows,
+                                  : elsewhere); loaded at startup, a broken one stops the
+                                  server; neither inside the exchange folder nor containing it
 
   POLARION_MCP_HTTP=ADDR          same as --http ADDR
   POLARION_MCP_AUTH_TOKEN         HTTP: required token for clients (16+ characters), sent as
@@ -133,12 +139,20 @@ pub fn run(config: Config, http: Option<String>, config_file: Option<PathBuf>) -
             return ExitCode::FAILURE;
         }
     };
+    let markdown = match grammars(&config, exchange.as_ref()) {
+        Ok(markdown) => markdown,
+        Err(message) => {
+            eprintln!("polarion mcp: {message}");
+            return ExitCode::FAILURE;
+        }
+    };
     let Some(addr) = http_addr else {
         return match stdio::run(PolarionMcp::new(
             config,
             selection,
             Transport::Stdio,
             exchange,
+            markdown,
         )) {
             Ok(()) => ExitCode::SUCCESS,
             Err(message) => {
@@ -158,7 +172,7 @@ pub fn run(config: Config, http: Option<String>, config_file: Option<PathBuf>) -
         .enable_all()
         .build()
         .expect("tokio runtime");
-    let server = PolarionMcp::new(config, selection, Transport::Http, exchange);
+    let server = PolarionMcp::new(config, selection, Transport::Http, exchange, markdown);
     match runtime.block_on(http::run(&addr, server, settings)) {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {
@@ -166,4 +180,31 @@ pub fn run(config: Config, http: Option<String>, config_file: Option<PathBuf>) -
             ExitCode::FAILURE
         }
     }
+}
+
+/// The grammars of `POLARION_SYNTAXES`, loaded now: a broken one stops the server before it
+/// serves anything, not at the first Markdown write. A path inside the exchange folder, or one
+/// that contains it, is refused: clients write files there, and must not plant grammars.
+fn grammars(
+    config: &Config,
+    exchange: Option<&files::Exchange>,
+) -> Result<MarkdownSettings, String> {
+    if let Some(exchange) = exchange {
+        for path in &config.syntaxes {
+            // A path that does not resolve is reported by the load below.
+            if let Ok(path) = path.canonicalize()
+                && (path.starts_with(exchange.dir()) || exchange.dir().starts_with(&path))
+            {
+                return Err(format!(
+                    "POLARION_SYNTAXES: {} is inside the exchange folder POLARION_MCP_FILES ({}) \
+                     or contains it; keep the grammars where clients cannot write",
+                    path.display(),
+                    exchange.dir().display()
+                ));
+            }
+        }
+    }
+    let markdown = MarkdownSettings::new(config.syntaxes.clone());
+    markdown.syntaxes().map_err(|e| e.message)?;
+    Ok(markdown)
 }

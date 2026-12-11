@@ -1,0 +1,12 @@
+%YAML 1.2
+---
+# Claims the fence name `bash`, which a built-in alias also maps (to `sh`).
+name: Shellish
+file_extensions: [bash]
+scope: source.shellish
+contexts:
+  main:
+    - match: '#.*$'
+      scope: comment.line.shellish
+    - match: '\b(if|then|fi|echo)\b'
+      scope: keyword.control.shellish

@@ -29,7 +29,8 @@ flowchart TB
 
 Every arrow is a Cargo dependency (the front ends also use `polarion` types directly). Dependencies only point
 down. There is one binary, `polarion`: its command `mcp` hands over to `polarion_mcp::run`. `polarion-markdown` is pure conversion; `polarion` uses it
-behind its `markdown` feature (which `polarion-commands` turns on) for descriptions as Markdown.
+behind its `markdown` feature (which `polarion-commands` turns on, with `mermaid`, `highlight` and `custom-syntaxes`)
+for descriptions as Markdown.
 
 | Crate | Hand-written | Generated |
 |---|---|---|

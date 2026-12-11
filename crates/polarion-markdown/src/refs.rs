@@ -55,6 +55,7 @@ pub fn image_urls(markdown: &str) -> Vec<String> {
     let options = crate::ToHtmlOptions {
         work_items: crate::WorkItemIds::Off,
         highlight: false,
+        syntaxes: crate::Syntaxes::default(),
     };
     let html = crate::to_html(markdown, &options);
     let mut urls: Vec<String> = Vec::new();

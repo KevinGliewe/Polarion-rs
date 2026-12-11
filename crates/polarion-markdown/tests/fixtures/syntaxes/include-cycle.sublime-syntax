@@ -1,0 +1,17 @@
+%YAML 1.2
+---
+# Two contexts that include each other: syntect would follow them forever.
+name: Include Cycle
+file_extensions: [cycle]
+scope: source.cycle
+contexts:
+  main:
+    - include: words
+  words:
+    - match: '\bx\b'
+      scope: keyword.cycle
+    - include: numbers
+  numbers:
+    - match: '[0-9]+'
+      scope: constant.numeric.cycle
+    - include: words

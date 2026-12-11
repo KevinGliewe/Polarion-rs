@@ -687,3 +687,27 @@ fn blank_html_is_empty_markdown() {
     let markdown = to_markdown("text<br/><br/>", &ToMarkdownOptions::default());
     assert!(!markdown.ends_with('\n'), "{markdown:?}");
 }
+
+/// Code highlighted with a custom grammar reads back as it was written: the spans are dropped,
+/// the language comes from the class.
+#[cfg(feature = "custom-syntaxes")]
+#[test]
+fn code_of_custom_grammars_comes_back() {
+    let options = ToHtmlOptions {
+        syntaxes: polarion_markdown::Syntaxes::with_sublime_syntaxes([(
+            "d2.sublime-syntax",
+            include_str!("fixtures/syntaxes/d2.sublime-syntax"),
+        )])
+        .unwrap(),
+        ..ToHtmlOptions::default()
+    };
+    for markdown in [
+        "```d2\n# shapes\na -> b: \"label\" 42\nc |js let n = 1; |\n```",
+        "Before:\n\n```D2 title\nx <-> y\n```\n\nAfter.",
+    ] {
+        let html = to_html(markdown, &options);
+        assert!(html.contains("<span style=\"color:"), "{html}");
+        let back = to_markdown(&html, &ToMarkdownOptions::default());
+        assert_eq!(back, markdown.replace("D2 title", "D2"));
+    }
+}

@@ -38,6 +38,7 @@ const VARS: &[&str] = &[
     "POLARION_MCP_ALLOW_UNAUTHENTICATED",
     "POLARION_MCP_ALLOWED_ORIGINS",
     "POLARION_MCP_ALLOWED_HOSTS",
+    "POLARION_SYNTAXES",
 ];
 
 fn envelope(header: &str, body: &str) -> String {
@@ -1874,6 +1875,109 @@ async fn the_instructions_name_only_the_markdown_commands_offered() {
     ] {
         let none = instructions(env, Some(config)).await;
         assert!(!none.contains("Markdown"), "{config}: {none}");
+    }
+}
+
+/// A grammar of `polarion-markdown/tests/fixtures/syntaxes`.
+fn grammar(name: &str) -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../polarion-markdown/tests/fixtures/syntaxes")
+        .join(name)
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_instructions_name_the_languages_of_custom_grammars() {
+    let d2 = grammar("d2.sublime-syntax");
+    let d2 = d2.to_str().unwrap();
+    let instructions = |env: Vec<(&'static str, String)>| async move {
+        let env: Vec<(&str, &str)> = env.iter().map(|(k, v)| (*k, v.as_str())).collect();
+        let r = session(None, &env, &[]).await;
+        r[0]["result"]["instructions"].as_str().unwrap().to_owned()
+    };
+    let languages = "Fenced code is also highlighted for: d2, d2lang.";
+    let writes = instructions(vec![
+        ("POLARION_WRITE_PROJECTS", "P".into()),
+        ("POLARION_SYNTAXES", d2.into()),
+    ])
+    .await;
+    assert!(writes.contains(&format!("keeps. {languages}")), "{writes}");
+    // Only the writes highlight.
+    let reads = instructions(vec![("POLARION_SYNTAXES", d2.into())]).await;
+    assert!(
+        reads.contains("Markdown") && !reads.contains("highlighted"),
+        "{reads}"
+    );
+    let built_in = instructions(vec![("POLARION_WRITE_PROJECTS", "P".into())]).await;
+    assert!(!built_in.contains("highlighted"), "{built_in}");
+}
+
+#[test]
+fn a_grammar_that_does_not_load_stops_the_server() {
+    let dir = TempDir::new("syntaxes-broken");
+    let bad = dir.0.join("bad.sublime-syntax");
+    std::fs::copy(grammar("bad-regex.sublime-syntax"), &bad).unwrap();
+    let missing = dir.0.join("missing");
+    for (args, env, file) in [
+        (vec![], vec![("POLARION_SYNTAXES", dir.path())], &bad),
+        (
+            vec!["--syntaxes".to_owned(), bad.display().to_string()],
+            vec![],
+            &bad,
+        ),
+        (
+            vec![],
+            vec![("POLARION_SYNTAXES", missing.to_str().unwrap())],
+            &missing,
+        ),
+    ] {
+        let mut cmd = std::process::Command::new(env!("CARGO_BIN_EXE_polarion"));
+        cmd.arg("mcp");
+        for var in VARS {
+            cmd.env_remove(var);
+        }
+        let out = cmd
+            .args(&args)
+            .envs(env.iter().copied())
+            .stdin(Stdio::null())
+            .output()
+            .unwrap();
+        assert_eq!(out.status.code(), Some(1), "{args:?} {env:?}");
+        // Nothing reaches the client: not even an answer to `initialize`.
+        assert!(out.stdout.is_empty(), "{:?}", out.stdout);
+        let stderr = String::from_utf8(out.stderr).unwrap();
+        assert!(
+            stderr.starts_with(&format!(
+                "polarion mcp: POLARION_SYNTAXES: {}: ",
+                file.display()
+            )),
+            "{stderr}"
+        );
+    }
+}
+
+#[test]
+fn grammars_are_refused_where_clients_write_files() {
+    let exchange = TempDir::new("syntaxes-exchange");
+    let inside = exchange.0.join("grammars");
+    std::fs::create_dir(&inside).unwrap();
+    std::fs::copy(
+        grammar("d2.sublime-syntax"),
+        inside.join("d2.sublime-syntax"),
+    )
+    .unwrap();
+    let parent = exchange.0.parent().unwrap().to_str().unwrap().to_owned();
+    for syntaxes in [inside.to_str().unwrap(), exchange.path(), &parent] {
+        let stderr = refused(
+            &[],
+            &[
+                ("POLARION_MCP_FILES", exchange.path()),
+                ("POLARION_SYNTAXES", syntaxes),
+            ],
+        );
+        assert!(
+            stderr.contains("is inside the exchange folder POLARION_MCP_FILES"),
+            "{syntaxes}: {stderr}"
+        );
     }
 }
 

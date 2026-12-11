@@ -40,6 +40,7 @@ fn forward_options(options: &ToMarkdownOptions) -> ToHtmlOptions {
     ToHtmlOptions {
         work_items: options.work_items.clone(),
         highlight: false,
+        ..ToHtmlOptions::default()
     }
 }
 

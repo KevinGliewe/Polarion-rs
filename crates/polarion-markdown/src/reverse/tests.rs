@@ -22,7 +22,7 @@ fn dropping() -> ToMarkdownOptions {
 fn forward(options: &ToMarkdownOptions) -> ToHtmlOptions {
     ToHtmlOptions {
         work_items: options.work_items.clone(),
-        highlight: true,
+        ..ToHtmlOptions::default()
     }
 }
 

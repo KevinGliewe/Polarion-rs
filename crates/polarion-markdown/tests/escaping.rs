@@ -39,6 +39,7 @@ fn forward_options(options: &ToMarkdownOptions) -> ToHtmlOptions {
     ToHtmlOptions {
         work_items: options.work_items.clone(),
         highlight: false,
+        ..ToHtmlOptions::default()
     }
 }
 
@@ -47,6 +48,7 @@ fn any_ids() -> ToHtmlOptions {
     ToHtmlOptions {
         work_items: WorkItemIds::Any,
         highlight: false,
+        ..ToHtmlOptions::default()
     }
 }
 

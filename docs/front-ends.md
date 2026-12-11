@@ -72,16 +72,21 @@ flowchart LR
     wt["Config::resolve_write_targets()<br/>POLARION_WRITE_TARGETS in POLARION_PROJECT"]
     wt --> sel["Selection::load(…, Config::writes_enabled())<br/>config.rs: which tools"]
     sel --> ex["Exchange::from_env()<br/>files.rs: POLARION_MCP_FILES"]
-    ex --> new["PolarionMcp::new<br/>tools built once, Polarion client created<br/>(logs in on the first call)"]
+    ex --> gr["grammars() (lib.rs)<br/>POLARION_SYNTAXES loaded (MarkdownSettings);<br/>refused inside or around POLARION_MCP_FILES"]
+    gr --> new["PolarionMcp::new<br/>tools built once, Polarion client created<br/>(logs in on the first call)"]
     new -- "default" --> stdio["stdio::run<br/>rmcp over stdin and stdout,<br/>multi-threaded runtime"]
     new -- "--http ADDR" --> http["http::run<br/>Streamable HTTP at /mcp"]
     sel -. "bad config" .-> exit(["exit 1 with a message"])
     ex -. "not a directory" .-> exit
     wt -. "an entry that does not resolve" .-> exit
+    gr -. "a grammar does not load" .-> exit
 ```
 
-`polarion mcp` refuses `--json` and `--out` (exit 2): the server's results go to its client. `run` and the help
-text `HELP` are all that `polarion-mcp` exports. In stdio mode standard output carries the protocol only; every
+`polarion mcp` refuses `--json` and `--out` (exit 2): the server's results go to its client. The grammars of
+`POLARION_SYNTAXES` (or `--syntaxes`) are loaded before anything is served, so a broken one stops the server with a
+message naming the file instead of failing the first Markdown write; the CLI loads them at its first Markdown
+write. A grammar path inside the exchange folder, or one that contains it, is refused: clients write files there.
+`run` and the help text `HELP` are all that `polarion-mcp` exports. In stdio mode standard output carries the protocol only; every
 message of the server goes to standard error, with the prefix `polarion mcp:`.
 
 `PolarionMcp` is an rmcp `ServerHandler` whose tools are built at run time from the catalog (no `#[tool]` macros),
@@ -173,7 +178,8 @@ flowchart TD
 - **Instructions:** the `initialize` instructions describe the generic tools that are listed, name the curated
   write tools that are listed, by area (`write_tool_instructions`), and name the Markdown commands only as far as
   they are offered: not disabled, reachable by a tool of their own or `polarion_call`, and the writes only when
-  work items may be written (`markdown_instructions`). Both decide what may be written with `writable(kinds)`:
+  work items may be written (`markdown_instructions`, which with the writes also lists the fence names of the custom
+  grammars, `Syntaxes::custom_languages`). Both decide what may be written with `writable(kinds)`:
   each curated write changes one kind of object and may name others (`Kind::needed`: work item, document, test
   run or plan by its area, but `set_test_steps` writes a test case, a work item; `add_test_record` also names
   its test case and `add_plan_items`/`remove_plan_items` their work items), and kinds may be written with write
