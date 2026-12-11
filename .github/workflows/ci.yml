@@ -44,6 +44,8 @@ jobs:
       # The optional parts off: the conversion without mermaid and highlighting, the library without markdown.
       - run: cargo check -p polarion-markdown --no-default-features --locked
       - run: cargo test -p polarion-markdown --no-default-features --locked
+      # The conversion's defaults alone: highlighting without `custom-syntaxes`, which the workspace turns on.
+      - run: cargo test -p polarion-markdown --locked
       - run: cargo check -p polarion --locked
 
   msrv:

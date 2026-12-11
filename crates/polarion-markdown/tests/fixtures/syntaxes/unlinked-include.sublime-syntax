@@ -1,0 +1,12 @@
+%YAML 1.2
+---
+# Includes a context it does not have (a typo), which syntect would skip without a word.
+name: Unlinked Include
+file_extensions: [unlinkedinclude]
+scope: source.unlinked-include
+contexts:
+  main:
+    - include: commnets
+  comments:
+    - match: '#.*$'
+      scope: comment.line.unlinked-include

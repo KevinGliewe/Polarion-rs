@@ -1,5 +1,7 @@
 //! Conversion options.
 
+use crate::Syntaxes;
+
 /// Which `PREFIX-123` ids in text are work item links.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub enum WorkItemIds {
@@ -44,6 +46,9 @@ pub struct ToHtmlOptions {
     pub work_items: WorkItemIds,
     /// Highlight fenced code that names its language (feature `highlight`; default: on).
     pub highlight: bool,
+    /// The grammars code is highlighted with (default: syntect's; custom ones need the feature
+    /// `custom-syntaxes`).
+    pub syntaxes: Syntaxes,
 }
 
 impl Default for ToHtmlOptions {
@@ -51,6 +56,7 @@ impl Default for ToHtmlOptions {
         Self {
             work_items: WorkItemIds::Any,
             highlight: true,
+            syntaxes: Syntaxes::default(),
         }
     }
 }

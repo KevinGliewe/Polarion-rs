@@ -13,7 +13,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use polarion_markdown::mermaid::{self, Diagram, MermaidError};
 use polarion_markdown::{
     self as md, DiagramAttachments, DiagramSources, ImageAttachments, ImagePaths, RawHtml,
-    ToHtmlOptions, ToMarkdownOptions, WorkItemIds,
+    Syntaxes, ToHtmlOptions, ToMarkdownOptions, WorkItemIds,
 };
 use serde::Serialize;
 
@@ -53,6 +53,10 @@ pub struct MarkdownWriteOptions {
     /// Highlight fenced code that names its language (needs the feature `highlight`; default:
     /// on).
     pub highlight: bool,
+    /// The grammars code is highlighted with (default: the built-in ones). Custom grammars need
+    /// the feature `custom-syntaxes`; whoever builds the options loads them
+    /// ([`polarion_markdown::Syntaxes::with_sublime_syntaxes`]), as this library reads no files.
+    pub syntaxes: Syntaxes,
     /// Keep the diagram attachments the old description showed and the new one does not
     /// (default: they are deleted). Appending never deletes.
     pub keep_orphans: bool,
@@ -79,6 +83,7 @@ impl Default for MarkdownWriteOptions {
         Self {
             work_items: None,
             highlight: true,
+            syntaxes: Syntaxes::default(),
             keep_orphans: false,
             allow_unrendered: false,
             images: Vec::new(),
@@ -497,6 +502,7 @@ impl<'a> WorkItems<'a> {
             html_options: ToHtmlOptions {
                 work_items: links(options.work_items.as_ref(), item, &fetched),
                 highlight: options.highlight,
+                syntaxes: options.syntaxes.clone(),
             },
             old,
             append,

@@ -1,10 +1,13 @@
 //! Connection settings from the environment (and command-line overrides).
 
+use std::path::PathBuf;
+
 use polarion::{Auth, DocumentRef, ItemRef, Polarion};
 
 use crate::error::{CommandError, Result};
 
-/// Everything needed to connect, usually from environment variables:
+/// Everything needed to connect, and the grammars fenced code in Markdown is highlighted with,
+/// usually from environment variables:
 ///
 /// | Variable | Meaning |
 /// |---|---|
@@ -16,6 +19,7 @@ use crate::error::{CommandError, Result};
 /// | `POLARION_WRITE_PROJECTS` | comma-separated projects that may be written; none: read-only |
 /// | `POLARION_ALLOW_GLOBAL_WRITES=1` | allow writes not tied to a project (users, global folders, ...) |
 /// | `POLARION_WRITE_TARGETS` | comma-separated objects that may be written, and nothing else (see [`WriteTarget`], [`split_targets`]) |
+/// | `POLARION_SYNTAXES` | `.sublime-syntax` grammars for highlighting: a path list (`;`-separated on Windows, `:` elsewhere) of folders (their `*.sublime-syntax` files) and files (see [`MarkdownSettings`](crate::MarkdownSettings)) |
 ///
 /// `POLARION_WRITE_TARGETS` is fail-closed: when it is set at all, even empty, the client is
 /// restricted to the objects it names (none: read-only), and `POLARION_WRITE_PROJECTS` and
@@ -40,6 +44,9 @@ pub struct Config {
     /// default project of the commands never changes what may be written. `None`: such entries
     /// are a `config` error.
     pub write_targets_project: Option<String>,
+    /// Folders and files of `.sublime-syntax` grammars (`POLARION_SYNTAXES`), loaded by
+    /// [`MarkdownSettings`](crate::MarkdownSettings).
+    pub syntaxes: Vec<PathBuf>,
 }
 
 impl std::fmt::Debug for Config {
@@ -53,6 +60,7 @@ impl std::fmt::Debug for Config {
             .field("global_writes", &self.global_writes)
             .field("write_targets", &self.write_targets)
             .field("write_targets_project", &self.write_targets_project)
+            .field("syntaxes", &self.syntaxes)
             .finish()
     }
 }
@@ -72,6 +80,14 @@ pub fn split_list(value: &str) -> Vec<String> {
         .map(str::trim)
         .filter(|p| !p.is_empty())
         .map(str::to_owned)
+        .collect()
+}
+
+/// Split a path list (`POLARION_SYNTAXES`, `--syntaxes`) as the platform does (`;` on Windows,
+/// `:` elsewhere), dropping empty entries.
+pub fn split_paths(value: &std::ffi::OsStr) -> Vec<PathBuf> {
+    std::env::split_paths(value)
+        .filter(|p| !p.as_os_str().is_empty())
         .collect()
 }
 
@@ -128,6 +144,9 @@ impl Config {
             write_targets: std::env::var_os("POLARION_WRITE_TARGETS")
                 .map(|v| split_targets(&v.to_string_lossy())),
             write_targets_project: var("POLARION_PROJECT"),
+            syntaxes: std::env::var_os("POLARION_SYNTAXES")
+                .map(|v| split_paths(&v))
+                .unwrap_or_default(),
         }
     }
 

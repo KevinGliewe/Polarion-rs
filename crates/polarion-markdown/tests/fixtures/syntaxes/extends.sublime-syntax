@@ -1,0 +1,11 @@
+%YAML 1.2
+---
+# Sublime Text 4 inheritance, which syntect does not support: there is no `main` of its own.
+name: Extended JavaScript
+extends: Packages/JavaScript/JavaScript.sublime-syntax
+file_extensions: [xjs]
+scope: source.js.extended
+contexts:
+  prototype:
+    - match: '@todo'
+      scope: comment.todo.xjs

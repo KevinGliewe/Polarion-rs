@@ -11,7 +11,8 @@ use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as BASE64;
 use clap::Parser as _;
 use polarion_commands::{
-    AnyCommand, CommandError, Config, Context, Entry, LocalFiles, View, catalog, find,
+    AnyCommand, CommandError, Config, Context, Entry, LocalFiles, MarkdownSettings, View, catalog,
+    find,
 };
 use serde_json::{Value, json};
 
@@ -55,11 +56,15 @@ fn main() -> ExitCode {
 async fn run(globals: &Globals, config: &Config, command: AnyCommand) -> ExitCode {
     let entry = find(command.name()).expect("commands come from the catalog");
     let args = serde_json::to_value(&command).expect("commands serialize")["args"].take();
+    // Read by the first Markdown write that needs the grammars: other commands never fail on
+    // a broken one.
+    let markdown = MarkdownSettings::new(config.syntaxes.clone());
     let result = match config.connect() {
         Ok(polarion) => {
             // The paths on a command line are the user's own.
             let cx = Context::new(&polarion, config.project.as_deref())
-                .with_files(LocalFiles::Unrestricted);
+                .with_files(LocalFiles::Unrestricted)
+                .with_markdown(&markdown);
             let result = command.run(&cx).await;
             // Every login opens a session on the server (which may hold a license); end it.
             let _ = polarion.logout().await;

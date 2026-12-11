@@ -31,6 +31,9 @@ default = ["mermaid", "highlight"]
 mermaid = ["dep:merman"]
 # Syntax highlighting of fenced code that names its language.
 highlight = ["dep:syntect"]
+# Custom `.sublime-syntax` grammars for highlighting (`Syntaxes::with_sublime_syntaxes`), loaded at
+# runtime; pulls in syntect's YAML loader (yaml-rust).
+custom-syntaxes = ["highlight", "syntect/yaml-load"]
 
 [lints]
 workspace = true

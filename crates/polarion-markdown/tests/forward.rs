@@ -423,6 +423,39 @@ mod mapping {
         }
     }
 
+    /// A language of a custom grammar is highlighted with it, and only with it loaded.
+    #[cfg(feature = "custom-syntaxes")]
+    #[test]
+    fn custom_grammars_highlight_their_languages() {
+        use polarion_markdown::Syntaxes;
+
+        let grammar = include_str!("fixtures/syntaxes/d2.sublime-syntax");
+        let options = ToHtmlOptions {
+            syntaxes: Syntaxes::with_sublime_syntaxes([("d2.sublime-syntax", grammar)]).unwrap(),
+            ..ToHtmlOptions::default()
+        };
+        let markdown = "```D2\n# shapes\na -> b: \"<&>\"\n```";
+        // The class keeps the language as written.
+        let open = PRE.replace("<pre ", "<pre class=\"language-D2\" ");
+        let html = to_html(markdown, &options);
+        assert!(
+            html.starts_with(&format!("{open}<span style=\"")) && html.contains("color:#"),
+            "{html}"
+        );
+        assert_eq!(
+            strip_tags(&html[open.len()..html.len() - "</pre>".len()]),
+            "# shapes\na -> b: \"<&>\""
+        );
+        // Without the grammar it stays plain, and so does it with highlighting off.
+        let plain = format!("{open}# shapes\na -&gt; b: \"&lt;&amp;&gt;\"</pre>");
+        assert_eq!(super::html(markdown), plain);
+        let off = ToHtmlOptions {
+            highlight: false,
+            ..options
+        };
+        assert_eq!(to_html(markdown, &off), plain);
+    }
+
     fn strip_tags(html: &str) -> String {
         let mut text = String::new();
         let mut in_tag = false;

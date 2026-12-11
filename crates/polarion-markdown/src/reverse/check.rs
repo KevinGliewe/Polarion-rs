@@ -280,9 +280,12 @@ pub(super) fn render(
         arena: &arena,
         normal: builder(false),
         conservative: builder(true),
+        // Spans are dropped when reading back: the self-check needs no highlighting, so it
+        // does not depend on the grammars either.
         forward: ToHtmlOptions {
             work_items: options.work_items.clone(),
             highlight: false,
+            syntaxes: crate::Syntaxes::default(),
         },
         keep: options.raw_html == RawHtml::Keep,
         fallbacks: 0,

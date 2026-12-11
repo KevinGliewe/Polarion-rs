@@ -1,0 +1,9 @@
+%YAML 1.2
+---
+name: Bad Regex
+file_extensions: [badregex]
+scope: source.badregex
+contexts:
+  main:
+    - match: '('
+      scope: keyword.badregex

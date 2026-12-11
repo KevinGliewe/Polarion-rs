@@ -1,0 +1,9 @@
+%YAML 1.2
+---
+name: Dup A
+file_extensions: [dup, dupa]
+scope: source.dup-a
+contexts:
+  main:
+    - match: 'a'
+      scope: keyword.dup-a

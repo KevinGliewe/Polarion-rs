@@ -6,7 +6,8 @@ use std::sync::Arc;
 
 use polarion::Polarion;
 use polarion_commands::{
-    AREAS, CommandError, Config, Context, Entry, LocalFiles, View, WriteTarget, catalog, find,
+    AREAS, CommandError, Config, Context, Entry, LocalFiles, MarkdownSettings, View, WriteTarget,
+    catalog, find,
 };
 use rmcp::model::{
     CallToolRequestParams, CallToolResponse, CallToolResult, ContentBlock, Implementation,
@@ -32,7 +33,8 @@ const SESSION_BOUND: &[&str] = &[
     "session.check",
 ];
 
-/// Commands that keep their thread busy for up to seconds (they render mermaid diagrams).
+/// Commands that keep their thread busy for up to seconds (they render mermaid diagrams and
+/// highlight code, also with custom grammars).
 const CPU_BOUND: &[&str] = &[
     "items.set-description-markdown",
     "items.append-description-markdown",
@@ -295,6 +297,9 @@ struct Shared {
     targets: Option<Vec<WriteTarget>>,
     transport: Transport,
     exchange: Option<Exchange>,
+    /// The grammars of the Markdown writes (`POLARION_SYNTAXES`), loaded before the server
+    /// started.
+    markdown: MarkdownSettings,
     /// The guides read by `polarion_guide` in this process (all clients over HTTP).
     read: guides::Read,
 }
@@ -315,12 +320,14 @@ impl std::fmt::Debug for PolarionMcp {
 
 impl PolarionMcp {
     /// `selection`: the tools to offer and the commands switched off. `exchange`: the folder
-    /// files are saved to and uploaded from.
+    /// files are saved to and uploaded from. `markdown`: the grammars code in Markdown is
+    /// highlighted with.
     pub fn new(
         config: Config,
         selection: Selection,
         transport: Transport,
         exchange: Option<Exchange>,
+        markdown: MarkdownSettings,
     ) -> Self {
         let available = |c: &&&Entry| {
             transport == Transport::Stdio || !SESSION_BOUND.contains(&c.full_name().as_str())
@@ -353,6 +360,7 @@ impl PolarionMcp {
             targets,
             transport,
             exchange,
+            markdown,
             read: guides::Read::default(),
         }))
     }
@@ -594,7 +602,23 @@ impl PolarionMcp {
         }
         let names: Vec<&str> = offered.iter().map(|(how, _)| how.as_str()).collect();
         let reads = offered.iter().any(|(_, write)| !write);
-        let (verb, diagrams) = match (reads, offered.len() > usize::from(reads)) {
+        let writes = offered.len() > usize::from(reads);
+        // Loaded at startup, so this is what the writes highlight.
+        let languages = self
+            .0
+            .markdown
+            .syntaxes()
+            .map(|s| s.custom_languages())
+            .unwrap_or_default();
+        let custom = if writes && !languages.is_empty() {
+            format!(
+                " Fenced code is also highlighted for: {}.",
+                languages.join(", ")
+            )
+        } else {
+            String::new()
+        };
+        let (verb, diagrams) = match (reads, writes) {
             (_, true) => (
                 if reads { "read and written" } else { "written" },
                 "Mermaid code blocks become SVG attachments shown as images and come back as \
@@ -608,7 +632,7 @@ impl PolarionMcp {
             ),
         };
         format!(
-            " Work item descriptions can be {verb} as Markdown: {}. {diagrams}",
+            " Work item descriptions can be {verb} as Markdown: {}. {diagrams}{custom}",
             names.join(", ")
         )
     }
@@ -695,7 +719,9 @@ impl PolarionMcp {
             Some(exchange) => LocalFiles::Within(exchange.dir()),
             None => LocalFiles::Refused,
         };
-        let cx = Context::new(polarion, self.0.config.project.as_deref()).with_files(files);
+        let cx = Context::new(polarion, self.0.config.project.as_deref())
+            .with_files(files)
+            .with_markdown(&self.0.markdown);
         let busy = CPU_BOUND.contains(&command.name());
         let output = match tokio::runtime::Handle::try_current() {
             // The thread is busy for a while: the runtime moves its other tasks to another one.

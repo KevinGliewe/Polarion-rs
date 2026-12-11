@@ -28,6 +28,7 @@ server for AI agents, and the libraries behind them.
     - [Enabling writes](#enabling-writes)
     - [Arguments](#arguments)
     - [Markdown descriptions](#markdown-descriptions)
+    - [Custom languages](#custom-languages)
     - [Output and exit codes](#output-and-exit-codes)
   - [polarion mcp (MCP server)](#polarion-mcp-mcp-server)
     - [Install](#install-1)
@@ -235,6 +236,62 @@ Rendering a diagram takes milliseconds, a large one up to a second. A source alw
 fonts of the machine, the clock and the time zone are not used.
 
 Details: [docs/markdown.md](docs/markdown.md).
+
+### Custom languages
+
+Fenced code is highlighted with the grammars syntect ships (Rust, C#, Python, shell, YAML, JavaScript, HTML and
+many more). Grammars of other languages are Sublime Text `.sublime-syntax` files:
+
+| Setting | Flag | What it is |
+|---|---|---|
+| `POLARION_SYNTAXES` | `--syntaxes` | a path list (`;`-separated on Windows, `:` elsewhere) of folders (their `*.sublime-syntax` files, not those below, by name) and single files |
+
+```yaml
+%YAML 1.2
+---
+# toml.sublime-syntax: fences named `toml` (its extension) or `TOML` (its name, any case).
+name: TOML
+file_extensions: [toml]
+scope: source.toml
+contexts:
+  main:
+    - match: '#.*$'
+      scope: comment.line.number-sign.toml
+    - match: '^\s*\[[^\]]*\]'
+      scope: entity.name.tag.toml
+    - match: '"'
+      push: string
+    - match: '\b(true|false)\b'
+      scope: constant.language.toml
+    - match: '\b[0-9]+\b'
+      scope: constant.numeric.toml
+  string:
+    - meta_scope: string.quoted.double.toml
+    - match: '\\.'
+      scope: constant.character.escape.toml
+    - match: '"'
+      pop: true
+```
+
+- **Colors** come from the scope names, as in Sublime Text: `comment`, `string`, `constant.numeric`,
+  `constant.language`, `keyword`, `storage.type`, `entity.name`, `variable`, `support.function` and their
+  sub-scopes. A grammar may `include`, `push` or `embed` a built-in one by scope (`embed: scope:source.js`).
+- **Fence names:** a grammar's file extensions (`file_extensions`, `hidden_file_extensions`) and its name when that
+  is one word, case-insensitive. A custom grammar wins the names it lists, also those of built-in grammars, except
+  `math` and `mermaid`; two custom grammars may not list the same one. Aliases (`c#`, `shell`, `yml`, ...) always
+  mean the built-in grammar, and built-in languages are highlighted as without custom grammars.
+- **Refused**, with the file named: a file that is not a grammar syntect can load (Sublime Text 4 grammars that
+  `extends` another one, TextMate `.tmLanguage` files), contexts that include each other in a cycle, a reference
+  to a context or syntax that is not loaded, a file over 1 MiB, more than 64 files. `branch_point` and `fail` are
+  ignored.
+- **When:** the CLI reads the grammars at its first Markdown write, which fails, before anything is sent, if one
+  does not load. `polarion mcp` loads them at startup and exits with the error; its instructions list the fence
+  names they add. It refuses a grammar path inside the exchange folder (`POLARION_MCP_FILES`) or containing it,
+  since clients write files there. In Docker, mount a folder and set `POLARION_SYNTAXES` to it.
+- **Limits:** code with a line longer than 256 bytes stays plain in a custom language (512 for built-in ones), and
+  the document's budget (64 KiB of code, one second) applies. The time is checked between lines, so within one
+  line only the regex engine's backtracking limit bounds a slow grammar: load only grammars you trust, as the code
+  they highlight comes from whoever writes the description.
 
 ### Output and exit codes
 
@@ -775,7 +832,8 @@ items.transition(&item, "reviewed").await?;   // status changes go through workf
 **Helpers:**
 
 - **Markdown descriptions:** with the feature `markdown` (plus `mermaid` to render diagrams, `highlight` for
-  highlighted code), `items().description_markdown`, `set_description_markdown` and `append_description_markdown`
+  highlighted code, `custom-syntaxes` for grammars of other languages in `MarkdownWriteOptions::syntaxes`, which
+  the caller loads), `items().description_markdown`, `set_description_markdown` and `append_description_markdown`
   read and write descriptions as Markdown through [`polarion-markdown`](#polarion-markdown). The crate is
   re-exported as `polarion::polarion_markdown`. `MarkdownWriteOptions::images` attaches images of the Markdown
   (given as bytes) and shows them inline; `description_markdown_export` returns the Markdown with the images the
@@ -876,7 +934,9 @@ editor:
 - Polarion's table styles
 - `PREFIX-123` ids as work item links (`WorkItemIds::Any`, `Prefixes([...])` or `Off`)
 - `$…$` formulas
-- highlighted code (feature `highlight`)
+- highlighted code (feature `highlight`), also with custom `.sublime-syntax` grammars (feature `custom-syntaxes`,
+  not default: `Syntaxes::with_sublime_syntaxes` from names and texts, given as `ToHtmlOptions::syntaxes`; see
+  [Custom languages](#custom-languages))
 
 **HTML → Markdown:** `to_markdown(html, &ToMarkdownOptions)` reads such HTML back. Formatting Markdown cannot express
 stays HTML (`RawHtml::Keep`, the default) or is dropped (`RawHtml::Drop`).

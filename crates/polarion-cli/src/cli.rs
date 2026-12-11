@@ -2,10 +2,11 @@
 //! generated from the command DTOs (`polarion_commands::Cli`), and the hand-written commands
 //! `commands` and `mcp`.
 
+use std::ffi::OsString;
 use std::path::PathBuf;
 
 use clap::{ArgAction, Args, Parser, Subcommand};
-use polarion_commands::{Config, split_list, split_targets};
+use polarion_commands::{Config, split_list, split_paths, split_targets};
 
 const AFTER_HELP: &str = "\
 Configuration comes from the environment (or the global options):
@@ -18,6 +19,10 @@ Configuration comes from the environment (or the global options):
                                  doc:PROJECT/SPACE/NAME, run:ID, run:PROJECT/ID or a URI,
                                  comma-separated (\\, for a comma in a name); entries without
                                  a project are in POLARION_PROJECT (-p does not move them)
+  POLARION_SYNTAXES              .sublime-syntax grammars for highlighting fenced code in the
+                                 Markdown writes: folders (their *.sublime-syntax files) and
+                                 files, a path list (; on Windows, : elsewhere); read by the
+                                 first Markdown write, which fails if one does not load
 Write targets: refused even for them are creates, deletes of whole objects, workflow actions,
 status and resolution changes, and the body of a document that holds work items. Allowed are
 their attachments, work records and test records, deleting those included. Every object a write
@@ -86,6 +91,10 @@ pub struct Global {
     // POLARION_PROJECT as it is in the environment (`Config::from_env`), never in a -p.
     #[arg(long, value_name = "TARGETS", global = true)]
     pub write_targets: Option<String>,
+    /// .sublime-syntax grammars for highlighting fenced code in Markdown: folders (their
+    /// *.sublime-syntax files) and files, as a path list (`;` on Windows, `:` elsewhere)
+    #[arg(long, value_name = "PATHS", env = "POLARION_SYNTAXES", global = true)]
+    pub syntaxes: Option<OsString>,
     /// Print JSON (pretty on a terminal, compact otherwise)
     #[arg(long, global = true)]
     pub json: bool,
@@ -161,6 +170,9 @@ impl Global {
             config.write_targets = Some(split_targets(targets));
             config.write_targets_project = config.project.clone();
         }
+        if let Some(syntaxes) = &self.syntaxes {
+            config.syntaxes = split_paths(syntaxes);
+        }
         config
     }
 }
@@ -208,6 +220,22 @@ mod tests {
         for entry in polarion_commands::catalog() {
             assert!(!["mcp", "commands"].contains(&entry.area), "{}", entry.area);
         }
+    }
+
+    #[test]
+    fn grammars_are_a_path_list() {
+        let list = std::env::join_paths(["a", "b/c.sublime-syntax"]).unwrap();
+        let opts = Opts::try_parse_from([
+            OsString::from("polarion"),
+            OsString::from("--syntaxes"),
+            list,
+            OsString::from("commands"),
+        ])
+        .unwrap();
+        assert_eq!(
+            opts.global.config().syntaxes,
+            [PathBuf::from("a"), PathBuf::from("b/c.sublime-syntax")]
+        );
     }
 
     #[test]

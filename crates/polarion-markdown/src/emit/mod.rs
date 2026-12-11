@@ -111,6 +111,7 @@ pub(crate) fn reached_diagrams<'a>(root: &'a AstNode<'a>) -> Vec<mermaid::Diagra
     let options = ToHtmlOptions {
         work_items: crate::WorkItemIds::Off,
         highlight: false,
+        syntaxes: crate::Syntaxes::default(),
     };
     let diagrams = DiagramAttachments::new();
     let mut emitter = Emitter {
@@ -387,7 +388,12 @@ impl<'a> Emitter<'a, '_> {
             return Block::text(out);
         }
         let highlighted = if self.options.highlight && !lang.is_empty() && !mermaid {
-            highlight::highlight(lang, content, &mut self.highlight_budget)
+            highlight::highlight(
+                lang,
+                content,
+                &self.options.syntaxes,
+                &mut self.highlight_budget,
+            )
         } else {
             None
         };

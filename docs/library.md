@@ -56,10 +56,13 @@ flowchart TB
   (or space and name) and/or the object URI. They are parsed from URIs on a best-effort basis: the raw URI is always
   kept, and a URI in an unknown format leaves the parts empty instead of failing.
 - **Markdown** ([`markdown.rs`](../crates/polarion/src/markdown.rs), feature `markdown`; `mermaid` renders
-  diagrams, `highlight` highlights code): `description_markdown`, `set_description_markdown` and
-  `append_description_markdown` on `WorkItems`, with `MarkdownReadOptions`, `MarkdownWriteOptions` and the result
-  `MarkdownUpdate`; `description_markdown_export` returns the Markdown with the images it shows (`MarkdownExport`),
-  and `MarkdownWriteOptions::images` (`LocalImage`: source, file name, bytes) attaches images. The library reads
+  diagrams, `highlight` highlights code, `custom-syntaxes` adds custom grammars): `description_markdown`,
+  `set_description_markdown` and `append_description_markdown` on `WorkItems`, with `MarkdownReadOptions`,
+  `MarkdownWriteOptions` and the result `MarkdownUpdate`; `description_markdown_export` returns the Markdown with
+  the images it shows (`MarkdownExport`), `MarkdownWriteOptions::images` (`LocalImage`: source, file name, bytes)
+  attaches images, and `MarkdownWriteOptions::syntaxes` (`polarion_markdown::Syntaxes`) holds the grammars code is
+  highlighted with, which whoever builds the options loads (the commands: `MarkdownSettings` in
+  [`syntaxes.rs`](../crates/polarion-commands/src/syntaxes.rs), from `POLARION_SYNTAXES`). The library reads
   and writes no file: the commands do ([`files.rs`](../crates/polarion-commands/src/files.rs)). A top-level file of its own, so the commands' coverage test sees its methods. The writes call
   `WorkItems::writable` before anything else, render every new diagram before the first upload, upload before
   `updateWorkItem`, and delete only the diagram attachments the old description showed (see

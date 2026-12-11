@@ -39,9 +39,19 @@ flowchart LR
   Polarion's table class and styles, code blocks are a `<pre class="language-LANG">` (indented, Courier New).
   With the feature `highlight` and `ToHtmlOptions::highlight` (default on), code that names its language gets
   syntect's inline-styled spans (theme InspiredGitHub). Each document can spend 64 KiB of code and one second on
-  highlighting. Code beyond that, code with a line longer than 512 bytes, unknown languages and mermaid blocks stay
-  plain; only documents that hit the time limit can come out differently on another machine. Images are limited
-  to 650 px.
+  highlighting. Code beyond that, code with a line longer than 512 bytes (256 bytes for a custom grammar), unknown
+  languages and mermaid blocks stay plain; only documents that hit the time limit can come out differently on
+  another machine. Images are limited to 650 px.
+- Custom grammars (feature `custom-syntaxes`): `ToHtmlOptions::syntaxes` holds syntect's defaults plus the
+  `.sublime-syntax` grammars `Syntaxes::with_sublime_syntaxes` loaded (from names and texts: the crate reads no
+  file). A custom grammar wins the fence names it lists (its file extensions, its name when that is one word,
+  case-insensitive), built-in ones included, but never `math` or `mermaid`; an alias (`c#`, `shell`, ...) always
+  means a built-in grammar, and built-in languages come out byte for byte as without custom grammars. The loader
+  refuses a file syntect cannot load, contexts that `include` each other in a cycle (syntect would match them
+  forever), a reference (`include`, `push`, `set`, `embed`, `with_prototype`) to a context or syntax that is not
+  loaded, and two grammars claiming one fence name; each error names the file. What stays exposed: the time limit
+  is checked before each line, so within one line only fancy-regex's backtracking limit bounds a grammar, which is
+  what the lower line limit is for. A grammar comes from the operator, the code it highlights may not.
 - `PREFIX-123` ids become work item link spans as `ToHtmlOptions::work_items` says: `WorkItemIds::Any`,
   `Prefixes([...])` or `Off`. An id is an uppercase letter, at least one more uppercase letter, digit or `_`, a
   hyphen and digits, standing on its own (`ids.rs` is the one detector both directions use). `PROJ\-1` is not a link.

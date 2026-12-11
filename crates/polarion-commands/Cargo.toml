@@ -14,9 +14,10 @@ authors.workspace = true
 [dependencies]
 base64.workspace = true
 clap = { workspace = true, optional = true }
-# `markdown`, `mermaid`, `highlight`: the `*-description-markdown` commands, with diagrams
-# rendered to SVG and fenced code highlighted.
-polarion = { workspace = true, features = ["schemars", "markdown", "mermaid", "highlight"] }
+# `markdown`, `mermaid`, `highlight`, `custom-syntaxes`: the `*-description-markdown` commands,
+# with diagrams rendered to SVG and fenced code highlighted, also with the grammars of
+# POLARION_SYNTAXES.
+polarion = { workspace = true, features = ["schemars", "markdown", "mermaid", "highlight", "custom-syntaxes"] }
 polarion-commands-derive.workspace = true
 schemars = "1"
 serde.workspace = true
