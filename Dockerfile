@@ -48,6 +48,7 @@ FROM build AS test
 # The CI checks of CLAUDE.md that do not need rustfmt/clippy; nothing here contacts a server.
 RUN cargo test --locked --workspace \
     && cargo test --locked -p polarion-markdown --no-default-features \
+    && cargo test --locked -p polarion-markdown \
     && cargo check --locked -p polarion \
     && touch /tests-passed
 
