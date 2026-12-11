@@ -1,6 +1,7 @@
 //! Conversion options.
 
 use crate::Syntaxes;
+use crate::diagram::DiagramKinds;
 
 /// Which `PREFIX-123` ids in text are work item links.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
@@ -49,6 +50,12 @@ pub struct ToHtmlOptions {
     /// The grammars code is highlighted with (default: syntect's; custom ones need the feature
     /// `custom-syntaxes`).
     pub syntaxes: Syntaxes,
+    /// The diagram languages besides mermaid (default: none): a block of one of them is a
+    /// diagram, shown as the image of its attachment when it has one
+    /// ([`to_html_with_diagrams`](crate::to_html_with_diagrams)), else a code block (highlighted
+    /// when a grammar knows the language). Use the same kinds to find the diagrams
+    /// ([`crate::diagram::diagrams`]).
+    pub diagrams: DiagramKinds,
 }
 
 impl Default for ToHtmlOptions {
@@ -57,6 +64,7 @@ impl Default for ToHtmlOptions {
             work_items: WorkItemIds::Any,
             highlight: true,
             syntaxes: Syntaxes::default(),
+            diagrams: DiagramKinds::default(),
         }
     }
 }

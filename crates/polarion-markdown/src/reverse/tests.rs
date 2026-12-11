@@ -5,7 +5,8 @@ use base64::Engine as _;
 
 use super::*;
 use crate::{
-    DiagramAttachments, ToHtmlOptions, WorkItemIds, mermaid, styles, to_html, to_html_with_diagrams,
+    DiagramAttachments, DiagramSource, ToHtmlOptions, WorkItemIds, mermaid, styles, to_html,
+    to_html_with_diagrams,
 };
 
 fn keep() -> ToMarkdownOptions {
@@ -524,7 +525,9 @@ mod diagrams_and_images_back {
     use super::*;
 
     fn sources(id: &str, source: &str) -> DiagramSources {
-        [(id.to_owned(), source.to_owned())].into_iter().collect()
+        [(id.to_owned(), DiagramSource::mermaid(source))]
+            .into_iter()
+            .collect()
     }
 
     #[test]
@@ -545,6 +548,30 @@ mod diagrams_and_images_back {
         );
         // Without the source it stays an image.
         assert_eq!(md(&image), format!("![](workitemimg:{id} \"{file}\")"));
+    }
+
+    /// A diagram of another language comes back as a block of that language; one that names no
+    /// valid fence name stays an image.
+    #[test]
+    fn diagrams_of_other_languages_become_their_fences() {
+        let id = "2-d2-0123456789abcdef.svg";
+        let image = format!(r#"<img src="workitemimg:{id}" style="max-width: 650px;"/>"#);
+        for (language, expected) in [
+            ("d2", "```d2\na -> b\n```".to_owned()),
+            ("plant_uml-2", "```plant_uml-2\na -> b\n```".to_owned()),
+            ("D2", format!("![](workitemimg:{id})")),
+            ("d2 x", format!("![](workitemimg:{id})")),
+            ("a`b", format!("![](workitemimg:{id})")),
+            ("math", format!("![](workitemimg:{id})")),
+            ("", format!("![](workitemimg:{id})")),
+        ] {
+            let sources: DiagramSources = [(id.to_owned(), DiagramSource::new(language, "a -> b"))]
+                .into_iter()
+                .collect();
+            let report = to_markdown(&image, &keep(), &sources);
+            assert_eq!(report.markdown, expected, "{language:?}");
+            assert_eq!((report.fallbacks, report.invalid), (0, 0), "{language:?}");
+        }
     }
 
     #[test]
@@ -1316,7 +1343,7 @@ fn random_rte_html_reaches_a_valid_fixpoint() {
     let mut rng = Rng(0x9E37_79B9_7F4A_7C15);
     let sources: DiagramSources = [(
         "3-mermaid-0123456789abcdef.svg".to_owned(),
-        "graph TD\n    A-->B".to_owned(),
+        DiagramSource::mermaid("graph TD\n    A-->B"),
     )]
     .into_iter()
     .collect();
@@ -1430,7 +1457,7 @@ fn long_random_run() {
         .unwrap_or(2000);
     let sources: DiagramSources = [(
         "3-mermaid-0123456789abcdef.svg".to_owned(),
-        "graph TD\n    A-->B".to_owned(),
+        DiagramSource::mermaid("graph TD\n    A-->B"),
     )]
     .into_iter()
     .collect();

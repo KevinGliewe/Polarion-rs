@@ -8,10 +8,10 @@ flowchart TB
         cli["polarion-cli<br/>the polarion binary"]
         mcp["polarion-mcp<br/>MCP server, stdio or HTTP<br/>(library, run by polarion mcp)"]
     end
-    commands["polarion-commands<br/>one typed command per library method"]
+    commands["polarion-commands<br/>one typed command per library method;<br/>the renderer file's process runner"]
     derive["polarion-commands-derive<br/>cmd, cmd_args, registry! macros"]
     lib["polarion<br/>area handles, domain types, write guard"]
-    md["polarion-markdown<br/>Markdown and Polarion HTML, mermaid to SVG; no I/O"]
+    md["polarion-markdown<br/>Markdown and Polarion HTML, mermaid to SVG,<br/>diagram naming, sanitizing, embedding; no I/O"]
     soap["polarion-soap<br/>SOAP client, generated from the WSDLs"]
     xtask["xtask<br/>code generators"]
     server[("Polarion server<br/>/ws/services")]
@@ -25,12 +25,16 @@ flowchart TB
     lib -- "feature markdown" --> md
     soap --> server
     xtask -. "generates" .-> soap
+    tools[["diagram programs<br/>d2, dot, ... (renderer file)"]]
+    commands -. "runs, ProcessRenderer" .-> tools
 ```
 
 Every arrow is a Cargo dependency (the front ends also use `polarion` types directly). Dependencies only point
 down. There is one binary, `polarion`: its command `mcp` hands over to `polarion_mcp::run`. `polarion-markdown` is pure conversion; `polarion` uses it
 behind its `markdown` feature (which `polarion-commands` turns on, with `mermaid`, `highlight` and `custom-syntaxes`)
-for descriptions as Markdown.
+for descriptions as Markdown. Neither runs a program: the diagrams of languages other than mermaid are rendered by
+the `DiagramRenderer` the caller passes in, which in `polarion-commands` runs the programs of the operator's
+renderer file as processes (the arrow to them is no Cargo dependency).
 
 | Crate | Hand-written | Generated |
 |---|---|---|
@@ -65,6 +69,9 @@ reachable through a library method, and every library method through a command (
 | The SOAP write filter of restricted mode | [`polarion/src/restricted.rs`](../crates/polarion/src/restricted.rs) |
 | Descriptions as Markdown: diagram attachments, read and write sequences | [`polarion/src/markdown.rs`](../crates/polarion/src/markdown.rs), see [Markdown](markdown.md) |
 | Markdown ↔ Polarion HTML, mermaid hashing and rendering | [`polarion-markdown/src/`](../crates/polarion-markdown/src) (`emit/`, `reverse/`, `mermaid/`) |
+| Diagrams of configured languages: kinds, names and hashes, source embedding (SVG, PNG `iTXt`), the SVG sanitizer | [`polarion-markdown/src/diagram/`](../crates/polarion-markdown/src/diagram) (`mod.rs`, `embed.rs`, `png.rs`, `sanitize.rs`, `xml.rs`) |
+| The renderer trait, the render loop and its limits, checking a renderer's image | `DiagramRenderer`, `RenderLimits`, `finish` in [`polarion/src/markdown.rs`](../crates/polarion/src/markdown.rs) |
+| The renderer file and its process runner (`RendererSettings`, `ProcessRenderer`) | [`polarion-commands/src/renderers.rs`](../crates/polarion-commands/src/renderers.rs) |
 | Commands, one module per area | [`polarion-commands/src/`](../crates/polarion-commands/src) (`items.rs`, `documents.rs`, ...) |
 | Argument types, result types | [`arg.rs`](../crates/polarion-commands/src/arg.rs), [`output.rs`](../crates/polarion-commands/src/output.rs) |
 | JSON arguments to a typed command | `parse_as` in [`command.rs`](../crates/polarion-commands/src/command.rs) |

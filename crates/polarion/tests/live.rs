@@ -45,8 +45,8 @@ use std::fmt::Display;
 
 use live_support::*;
 use polarion::polarion_markdown::{
-    self as md, DiagramAttachments, DiagramSources, RawHtml, ToHtmlOptions, ToMarkdownOptions,
-    WorkItemIds,
+    self as md, DiagramAttachments, DiagramSource, DiagramSources, RawHtml, ToHtmlOptions,
+    ToMarkdownOptions, WorkItemIds,
 };
 use polarion::{
     ActivityScope, DocumentRef, DocumentUpdate, Error, FieldValue, Fields, ItemRef,
@@ -3028,7 +3028,9 @@ fn the_markdown_of_the_write_tier_reads_back_exactly() {
         &attachments,
     );
     assert!(html.contains("data-item-id=\"PRJ-2\""), "{html}");
-    let sources: DiagramSources = [(id, diagram.source.clone())].into_iter().collect();
+    let sources: DiagramSources = [(id, DiagramSource::mermaid(diagram.source.clone()))]
+        .into_iter()
+        .collect();
     let back = md::to_markdown_with_diagrams(
         &html,
         &ToMarkdownOptions {

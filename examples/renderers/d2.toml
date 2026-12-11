@@ -1,0 +1,49 @@
+# Renderer file: ```d2 blocks become SVG attachments, rendered by d2 (https://d2lang.com).
+#
+#   POLARION_RENDERERS=examples/renderers/d2.toml polarion items set-description-markdown MP-42 --file doc.md
+#   polarion --renderers examples/renderers/d2.toml mcp
+#
+# The file is loaded at startup: an unknown key, a value out of range or a `command` that is not
+# found stops the CLI command or the MCP server. A starting point, not run against a real d2 by
+# the tests of this repository (they check its keys only): try it on a test work item first.
+#
+# d2 runs with the rights of this process, on a source whoever writes the Markdown chooses (over
+# MCP, the agent). Keep it from the network and from files (see "Security" in docs/markdown.md):
+# `--bundle=false` stops d2 from fetching the images and icons a source names (which would make
+# this machine send requests to any URL); imports (`@file`, `...@file`) still read local files,
+# so run the server where nothing secret is readable, ideally a container without network
+# (examples/docker/d2/Dockerfile).
+
+[limits]                       # optional, for every write of the process together
+concurrency = 2                # renders at the same time, all writes and clients together
+per_write = "60s"              # all renders of one write, waiting for a free slot included
+max_diagrams = 50              # new renders per write; past a limit the write fails, or with
+                               # allow-unrendered leaves the rest as code blocks
+max_write_bytes = 33554432     # all images one write renders, in bytes (32 MiB)
+
+[renderers.d2]
+# Absolute, relative to this file's folder, or a name on PATH (found once, at load).
+command = "d2"
+# The source on standard input (`-`), the image as a file: d2 picks the format by the
+# extension of {output} (`out.svg`). No other placeholders; the source never goes into argv.
+args = ["--bundle=false", "--theme=0", "--pad=10", "-", "{output}"]
+input = "stdin"
+output = "file"
+format = "svg"
+# d2 embeds its fonts as `@font-face` data URLs (`data:application/font-woff;base64,...`):
+# "styled" keeps them, "strict" strips them (the text then falls back to the viewer's fonts).
+svg = "styled"
+timeout = "20s"
+# Set in the otherwise cleared environment. Passed on from this process: PATH, HOME, TMPDIR,
+# LANG, LC_ALL, LC_CTYPE (on Windows PATH, PATHEXT, SYSTEMROOT, SYSTEMDRIVE, WINDIR, COMSPEC,
+# TEMP, TMP, USERPROFILE, LOCALAPPDATA), and the names in `inherit_env`; never POLARION_*.
+env = { D2_LAYOUT = "dagre" }
+# Part of every d2 diagram's hash: change it to render all of them again (after a d2 upgrade
+# whose pictures you want, or a new theme). The program and its arguments are not hashed.
+revision = "1"
+# The attachments' title. Changing it later leaves the attachments of the old title alone:
+# they are no longer reused or deleted by writes.
+title = "D2 diagram"
+# What d2 prints on standard error stays out of the error the writer sees (it can quote the
+# source and the files it was made to read); it goes to this process's standard error only.
+stderr = "hide"

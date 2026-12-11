@@ -12,6 +12,9 @@
 //!   `legacy_output.html`: HTML older Markdown converters wrote (code as an indented monospace
 //!   span, a highlighter's wrapper around `pre`, a mermaid.ink image, `pre` with a `code` child);
 //!   `samples/*.html`: small documents, one case each.
+//! - `diagrams/kinds.md`: diagram blocks of mermaid and of configured languages (d2, Graphviz,
+//!   PlantUML); `diagrams/kinds.html` is its HTML with every diagram attached (a golden file
+//!   like those below).
 //! - `golden/NAME.md` and `golden/NAME.drop.md`: the Markdown of each HTML fixture with formatting
 //!   Markdown cannot express kept as HTML and dropped. `UPDATE_GOLDEN=1` rewrites them (review
 //!   the diff before committing).
@@ -26,12 +29,14 @@
 #[path = "support/visual.rs"]
 mod visual;
 
+use std::collections::BTreeSet;
 use std::fs;
 use std::path::{Path, PathBuf};
 
+use polarion_markdown::diagram::{self, DiagramFormat, DiagramKind, DiagramKinds, SvgPolicy};
 use polarion_markdown::{
-    DiagramAttachments, DiagramSources, RawHtml, ToHtmlOptions, ToMarkdownOptions, WorkItemIds,
-    mermaid, to_html, to_html_with_diagrams, to_markdown, to_markdown_report,
+    DiagramAttachments, DiagramSource, DiagramSources, RawHtml, ToHtmlOptions, ToMarkdownOptions,
+    WorkItemIds, mermaid, to_html, to_html_with_diagrams, to_markdown, to_markdown_report,
     to_markdown_with_diagrams,
 };
 
@@ -508,6 +513,7 @@ samples! {
     caption_paragraph,
     centered_div_with_table,
     code_blocks,
+    diagram_images,
     dropped_elements,
     formula_with_ampersand_and_newline,
     formulas,
@@ -594,7 +600,7 @@ mod diagrams {
     fn back(html: &str, sources: &[(&str, &str)]) -> String {
         let sources: DiagramSources = sources
             .iter()
-            .map(|(id, source)| ((*id).to_owned(), (*source).to_owned()))
+            .map(|(id, source)| ((*id).to_owned(), DiagramSource::mermaid(*source)))
             .collect();
         to_markdown_with_diagrams(html, &ToMarkdownOptions::default(), &sources)
     }
@@ -660,6 +666,148 @@ mod diagrams {
             &fence,
             &back(&html, &[(&format!("7-{file}"), source)]),
         );
+    }
+
+    /// The languages of `diagrams/kinds.md` besides mermaid: d2 and Graphviz (SVG), PlantUML
+    /// (PNG).
+    fn kinds() -> DiagramKinds {
+        [
+            DiagramKind::new("d2", DiagramFormat::Svg, "1")
+                .unwrap()
+                .with_svg_policy(SvgPolicy::Styled),
+            DiagramKind::new("dot", DiagramFormat::Svg, "").unwrap(),
+            DiagramKind::new("plantuml", DiagramFormat::Png, "2").unwrap(),
+        ]
+        .into_iter()
+        .collect()
+    }
+
+    /// Compares `html` with `diagrams/{name}.html` (one `<br/>` a line) or, with
+    /// `UPDATE_GOLDEN=1`, writes it.
+    fn golden_html(name: &str, html: &str) {
+        let relative = format!("diagrams/{name}.html");
+        let path = fixtures().join(&relative);
+        let lines = html_lines(html);
+        if update_golden() {
+            fs::write(&path, format!("{lines}\n"))
+                .unwrap_or_else(|e| panic!("cannot write {}: {e}", path.display()));
+            return;
+        }
+        let stored = read(&relative);
+        assert_text(
+            &format!(
+                "tests/fixtures/{relative} differs from the conversion; if the change is \
+                 intended, rewrite it with UPDATE_GOLDEN=1 and review the diff"
+            ),
+            stored.strip_suffix('\n').unwrap_or(&stored),
+            &lines,
+        );
+    }
+
+    /// Diagrams of configured languages: each found once, in document order, with its language;
+    /// shown as the images of their attachments (`diagrams/kinds.html`), and back to the same
+    /// Markdown with their sources. Without the kinds they are code blocks that read back as
+    /// they were, so a client without them loses nothing when it writes them.
+    #[test]
+    fn of_configured_languages_through_attachments_and_back() {
+        let markdown = read_markdown("diagrams/kinds.md");
+        let kinds = kinds();
+        let found = diagram::diagrams(&markdown, &kinds);
+        let languages: Vec<&str> = found.iter().map(|d| d.language.as_str()).collect();
+        assert_eq!(languages, ["mermaid", "d2", "dot", "plantuml"]);
+        let names: Vec<&str> = found.iter().map(|d| d.file_name.as_str()).collect();
+        assert!(
+            names[0].starts_with("mermaid-") && names[0].ends_with(".svg"),
+            "{names:?}"
+        );
+        assert!(
+            names[1].starts_with("d2-") && names[1].ends_with(".svg"),
+            "{names:?}"
+        );
+        assert!(
+            names[3].starts_with("plantuml-") && names[3].ends_with(".png"),
+            "{names:?}"
+        );
+        // Mermaid's is the one mermaid's own functions give.
+        assert_eq!(
+            mermaid::diagrams(&markdown)
+                .into_iter()
+                .map(|d| d.file_name)
+                .collect::<Vec<_>>(),
+            [names[0]]
+        );
+
+        let attachments: DiagramAttachments = found
+            .iter()
+            .enumerate()
+            .map(|(i, d)| (d.file_name.clone(), format!("{}-{}", i + 1, d.file_name)))
+            .collect();
+        // Without highlighting, whose time budget could make the golden file depend on the
+        // machine.
+        let options = ToHtmlOptions {
+            highlight: false,
+            diagrams: kinds.clone(),
+            ..ToHtmlOptions::default()
+        };
+        let html = to_html_with_diagrams(&markdown, &options, &attachments);
+        golden_html("kinds", &html);
+        let ids: BTreeSet<String> = attachments.values().cloned().collect();
+        assert_eq!(polarion_markdown::diagram_refs_with(&html, &kinds), ids);
+        assert_eq!(polarion_markdown::diagram_refs(&html).len(), 1);
+
+        let sources: DiagramSources = found
+            .iter()
+            .map(|d| {
+                (
+                    attachments[&d.file_name].clone(),
+                    DiagramSource::new(d.language.clone(), d.source.clone()),
+                )
+            })
+            .collect();
+        let report = to_markdown_report(&html, &ToMarkdownOptions::default(), &sources);
+        assert_text("diagrams/kinds.md and back", &markdown, &report.markdown);
+        assert_eq!((report.fallbacks, report.invalid), (0, 0));
+
+        // Without the kinds, nothing but mermaid is a diagram.
+        let plain = to_html_with_diagrams(
+            &markdown,
+            &ToHtmlOptions {
+                highlight: false,
+                ..ToHtmlOptions::default()
+            },
+            &attachments,
+        );
+        assert_eq!(plain.matches("<img").count(), 1, "{plain}");
+        assert!(plain.contains("<pre class=\"language-d2\""), "{plain}");
+        let back = to_markdown_with_diagrams(&plain, &ToMarkdownOptions::default(), &sources);
+        assert_text("diagrams/kinds.md as code and back", &markdown, &back);
+        // Nor are their attachments' images without the sources: they stay images.
+        let images = to_markdown(&html, &ToMarkdownOptions::default());
+        assert_eq!(images.matches("![](workitemimg:").count(), 5, "{images}");
+    }
+
+    /// A diagram language that falls back to a code block is highlighted when a grammar knows
+    /// it; mermaid never is.
+    #[cfg(feature = "custom-syntaxes")]
+    #[test]
+    fn unrendered_diagrams_of_other_languages_are_highlighted() {
+        let options = ToHtmlOptions {
+            syntaxes: polarion_markdown::Syntaxes::with_sublime_syntaxes([(
+                "d2.sublime-syntax",
+                include_str!("fixtures/syntaxes/d2.sublime-syntax"),
+            )])
+            .unwrap(),
+            diagrams: kinds(),
+            ..ToHtmlOptions::default()
+        };
+        let markdown = "```d2\na -> b: \"label\"\n```";
+        let html = to_html(markdown, &options);
+        assert!(html.contains("<span style=\"color:"), "{html}");
+        assert_eq!(to_markdown(&html, &ToMarkdownOptions::default()), markdown);
+        let file = diagram::diagrams(markdown, &kinds())[0].file_name.clone();
+        let attached: DiagramAttachments = [(file.clone(), format!("1-{file}"))].into();
+        let image = to_html_with_diagrams(markdown, &options, &attached);
+        assert!(image.starts_with("<img src=\"workitemimg:1-d2-"), "{image}");
     }
 
     /// Legacy mermaid.ink images carry their source (standard base64, padded).

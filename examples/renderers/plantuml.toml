@@ -1,0 +1,36 @@
+# Renderer file: ```plantuml blocks become SVG attachments, rendered by PlantUML
+# (https://plantuml.com) on Java.
+#
+#   POLARION_RENDERERS=examples/renderers/plantuml.toml polarion items set-description-markdown MP-42 --file doc.md
+#
+# Loaded at startup: an unknown key, a value out of range or a `command` that is not found stops
+# the CLI command or the MCP server (the jar is not checked: a wrong path fails each render). A
+# starting point, not run against a real PlantUML by the tests of this repository (they check its
+# keys only): try it on a test work item first.
+#
+# PlantUML reads the files and fetches the URLs a source names (`!include` and its variants,
+# `!includeurl`), with the rights of this process; the source comes from whoever writes the
+# Markdown (over MCP, the agent). The security profile SANDBOX turns that off. See "Security"
+# in docs/markdown.md.
+
+[renderers.plantuml]
+command = "java"
+# `-pipe`: the source on standard input, the image on standard output. `-nometadata`: no copy of
+# the source in the image (the library embeds its own). Change the jar's path to yours.
+args = [
+    "-Djava.awt.headless=true",
+    "-DPLANTUML_SECURITY_PROFILE=SANDBOX",
+    "-Xmx512m",
+    "-jar", "/opt/plantuml/plantuml.jar",
+    "-tsvg", "-pipe", "-nometadata", "-charset", "UTF-8",
+]
+format = "svg"
+svg = "strict"
+# Java needs a moment to start.
+timeout = "30s"
+env = { PLANTUML_SECURITY_PROFILE = "SANDBOX" }
+revision = "1"
+title = "PlantUML diagram"
+
+# PNG instead (the library checks its structure and keeps the source in an iTXt chunk): use
+# "-tpng" in `args`, `format = "png"`, and drop `svg`.

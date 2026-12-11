@@ -1,0 +1,28 @@
+# Renderer file: ```dot blocks become SVG attachments, rendered by Graphviz (https://graphviz.org).
+#
+#   POLARION_RENDERERS=examples/renderers/graphviz.toml polarion items set-description-markdown MP-42 --file doc.md
+#
+# Loaded at startup: an unknown key, a value out of range or a `command` that is not found stops
+# the CLI command or the MCP server. A starting point, not run against a real Graphviz by the tests
+# of this repository (they check its keys only): try it on a test work item first.
+#
+# Graphviz reads files a source names (`image=`, `shapefile=`, `imagepath=`) with the rights of
+# this process, and the source comes from whoever writes the Markdown (over MCP, the agent):
+# `SERVER_NAME` below makes Graphviz refuse to load such files (as it does behind a web server)
+# unless GV_FILE_PATH names a folder for them. See "Security" in docs/markdown.md.
+
+[renderers.dot]
+command = "dot"
+# The source on standard input, the SVG on standard output (the defaults).
+args = ["-Tsvg"]
+format = "svg"
+# Graphviz writes no styles that load anything; its links (`URL=`, `href=`) point to `#`, its
+# XML declaration, DOCTYPE and comments are removed.
+svg = "strict"
+timeout = "20s"
+env = { SERVER_NAME = "polarion-rs" }
+revision = "1"
+title = "Graphviz diagram"
+
+# The same diagrams under the fence name `graphviz` would need a table of its own:
+# [renderers.graphviz] with the same keys. Each language has its own file names and hashes.

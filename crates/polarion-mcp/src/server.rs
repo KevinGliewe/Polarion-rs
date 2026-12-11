@@ -6,8 +6,8 @@ use std::sync::Arc;
 
 use polarion::Polarion;
 use polarion_commands::{
-    AREAS, CommandError, Config, Context, Entry, LocalFiles, MarkdownSettings, View, WriteTarget,
-    catalog, find,
+    AREAS, CommandError, Config, Context, Entry, LocalFiles, MarkdownSettings, RendererSettings,
+    View, WriteTarget, catalog, find,
 };
 use rmcp::model::{
     CallToolRequestParams, CallToolResponse, CallToolResult, ContentBlock, Implementation,
@@ -33,8 +33,11 @@ const SESSION_BOUND: &[&str] = &[
     "session.check",
 ];
 
-/// Commands that keep their thread busy for up to seconds (they render mermaid diagrams and
-/// highlight code, also with custom grammars).
+/// Commands that keep their thread busy for up to seconds: they render mermaid diagrams,
+/// highlight code (also with custom grammars), and wait for the external programs of the
+/// configured diagram languages (`POLARION_RENDERERS`), synchronously, up to the renderer file's
+/// `per_write` budget. Run with `block_in_place`, they leave the runtime's other tasks to other
+/// threads.
 const CPU_BOUND: &[&str] = &[
     "items.set-description-markdown",
     "items.append-description-markdown",
@@ -300,6 +303,9 @@ struct Shared {
     /// The grammars of the Markdown writes (`POLARION_SYNTAXES`), loaded before the server
     /// started.
     markdown: MarkdownSettings,
+    /// The diagram languages besides mermaid and their renderers (`POLARION_RENDERERS`), loaded
+    /// before the server started.
+    renderers: RendererSettings,
     /// The guides read by `polarion_guide` in this process (all clients over HTTP).
     read: guides::Read,
 }
@@ -321,13 +327,14 @@ impl std::fmt::Debug for PolarionMcp {
 impl PolarionMcp {
     /// `selection`: the tools to offer and the commands switched off. `exchange`: the folder
     /// files are saved to and uploaded from. `markdown`: the grammars code in Markdown is
-    /// highlighted with.
+    /// highlighted with. `renderers`: the diagram languages besides mermaid and their renderers.
     pub fn new(
         config: Config,
         selection: Selection,
         transport: Transport,
         exchange: Option<Exchange>,
         markdown: MarkdownSettings,
+        renderers: RendererSettings,
     ) -> Self {
         let available = |c: &&&Entry| {
             transport == Transport::Stdio || !SESSION_BOUND.contains(&c.full_name().as_str())
@@ -361,6 +368,7 @@ impl PolarionMcp {
             transport,
             exchange,
             markdown,
+            renderers,
             read: guides::Read::default(),
         }))
     }
@@ -618,21 +626,56 @@ impl PolarionMcp {
         } else {
             String::new()
         };
+        // The diagram languages of the renderer file, loaded at startup.
+        let kinds = self.0.renderers.kinds();
         let (verb, diagrams) = match (reads, writes) {
             (_, true) => (
                 if reads { "read and written" } else { "written" },
                 "Mermaid code blocks become SVG attachments shown as images and come back as \
                  code blocks; formatting Markdown cannot express comes back as inline HTML, \
-                 which writing the Markdown back keeps.",
+                 which writing the Markdown back keeps."
+                    .to_owned(),
+            ),
+            _ if !kinds.is_empty() => (
+                "read",
+                format!(
+                    "Diagrams come back as code blocks ({}); formatting Markdown cannot express \
+                     comes back as inline HTML.",
+                    ["mermaid"]
+                        .into_iter()
+                        .chain(kinds.languages())
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                ),
             ),
             _ => (
                 "read",
                 "Diagrams come back as mermaid code blocks; formatting Markdown cannot express \
-                 comes back as inline HTML.",
+                 comes back as inline HTML."
+                    .to_owned(),
             ),
         };
+        let rendered = if writes && !kinds.is_empty() {
+            let languages: Vec<String> = kinds
+                .iter()
+                .map(|k| {
+                    format!(
+                        "{} ({})",
+                        k.language(),
+                        k.format().extension().to_ascii_uppercase()
+                    )
+                })
+                .collect();
+            format!(
+                " Code blocks of {} become image attachments as well, rendered by programs of \
+                 this server, and come back as code blocks.",
+                languages.join(", ")
+            )
+        } else {
+            String::new()
+        };
         format!(
-            " Work item descriptions can be {verb} as Markdown: {}. {diagrams}{custom}",
+            " Work item descriptions can be {verb} as Markdown: {}. {diagrams}{rendered}{custom}",
             names.join(", ")
         )
     }
@@ -721,7 +764,8 @@ impl PolarionMcp {
         };
         let cx = Context::new(polarion, self.0.config.project.as_deref())
             .with_files(files)
-            .with_markdown(&self.0.markdown);
+            .with_markdown(&self.0.markdown)
+            .with_renderers(&self.0.renderers);
         let busy = CPU_BOUND.contains(&command.name());
         let output = match tokio::runtime::Handle::try_current() {
             // The thread is busy for a while: the runtime moves its other tasks to another one.

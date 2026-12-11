@@ -9,11 +9,12 @@
 //! `POLARION_URL`, `POLARION_TOKEN` (or `POLARION_USER` and `POLARION_PASSWORD`),
 //! `POLARION_PROJECT`, `POLARION_INSECURE`, and for writes `POLARION_WRITE_PROJECTS` /
 //! `POLARION_ALLOW_GLOBAL_WRITES` (read-only without them) or `POLARION_WRITE_TARGETS` (only
-//! the objects it names; set, even empty, it overrides the other two), and `POLARION_SYNTAXES`
-//! (grammars for highlighting code in Markdown, loaded at startup). Which tools are offered,
-//! and which commands need their area's guide first, comes from the optional config file
-//! (`--config FILE` or `POLARION_MCP_CONFIG`), `POLARION_MCP_TOOLS` and
-//! `POLARION_MCP_REQUIRE_GUIDES`.
+//! the objects it names; set, even empty, it overrides the other two), `POLARION_SYNTAXES`
+//! (grammars for highlighting code in Markdown, loaded at startup) and `POLARION_RENDERERS` (the
+//! renderer file: diagram languages besides mermaid and their programs, loaded at startup).
+//! Which tools are offered, and which commands need their area's guide first, comes from the
+//! optional config file (`--config FILE` or `POLARION_MCP_CONFIG`, which may also name the
+//! renderer file), `POLARION_MCP_TOOLS` and `POLARION_MCP_REQUIRE_GUIDES`.
 
 mod config;
 mod files;
@@ -22,17 +23,18 @@ mod http;
 mod server;
 mod stdio;
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
-use polarion_commands::{Config, MarkdownSettings};
+use polarion_commands::{Config, MarkdownSettings, RendererSettings};
 
 use crate::config::Selection;
 use crate::server::{PolarionMcp, Transport};
 
 /// The help of `polarion mcp` below its options: the config file and the environment.
 pub const HELP: &str = "\
-The config file (TOML, optional) chooses the tools; every key is optional:
+The config file (TOML, optional) chooses the tools and may name the renderer file; every key is
+optional:
   tools = [\"default\", \"documents.*\"]   commands with a tool of their own (default: \"default\",
                                        the everyday reads, and the everyday writes (work items,
                                        documents, test runs, plans) when writes are enabled;
@@ -46,6 +48,8 @@ The config file (TOML, optional) chooses the tools; every key is optional:
                                        writes, when writes are enabled; \"all\" every command;
                                        \"none\" none. Areas: items -> work-items, documents, tests,
                                        plans, wiki; the others -> overview
+  renderers = \"renderers.toml\"         the renderer file (below), relative to this file's folder;
+                                       POLARION_RENDERERS and --renderers win
 Selectors are command names (items.get), tool names (get_work_item) or `default`/`all`;
 `*` is a wildcard. The guides are also resources: polarion://guide/<area>.
 
@@ -76,6 +80,15 @@ Environment (the connection also as options, see `polarion --help`):
                                   *.sublime-syntax files) and files, a path list (; on Windows,
                                   : elsewhere); loaded at startup, a broken one stops the
                                   server; neither inside the exchange folder nor containing it
+  POLARION_RENDERERS=FILE         the renderer file (TOML, also --renderers): diagram languages
+                                  besides mermaid and the programs that render them, e.g.
+                                  [renderers.d2] command = \"d2\", args = [\"--bundle=false\",
+                                  \"-\", \"{output}\"], output = \"file\", svg = \"styled\". Loaded
+                                  at startup: an unknown key or a program that is not found stops
+                                  the server; neither the file nor its programs inside the
+                                  exchange folder nor containing it. The programs run for every
+                                  client (HTTP too) with this process's rights on the sources the
+                                  clients write: harden them (README, Diagram renderers)
 
   POLARION_MCP_HTTP=ADDR          same as --http ADDR
   POLARION_MCP_AUTH_TOKEN         HTTP: required token for clients (16+ characters), sent as
@@ -146,6 +159,13 @@ pub fn run(config: Config, http: Option<String>, config_file: Option<PathBuf>) -
             return ExitCode::FAILURE;
         }
     };
+    let renderers = match renderers(&config, selection.renderers.as_deref(), exchange.as_ref()) {
+        Ok(renderers) => renderers,
+        Err(message) => {
+            eprintln!("polarion mcp: {message}");
+            return ExitCode::FAILURE;
+        }
+    };
     let Some(addr) = http_addr else {
         return match stdio::run(PolarionMcp::new(
             config,
@@ -153,6 +173,7 @@ pub fn run(config: Config, http: Option<String>, config_file: Option<PathBuf>) -
             Transport::Stdio,
             exchange,
             markdown,
+            renderers,
         )) {
             Ok(()) => ExitCode::SUCCESS,
             Err(message) => {
@@ -172,7 +193,16 @@ pub fn run(config: Config, http: Option<String>, config_file: Option<PathBuf>) -
         .enable_all()
         .build()
         .expect("tokio runtime");
-    let server = PolarionMcp::new(config, selection, Transport::Http, exchange, markdown);
+    // Renderers run over HTTP too, bounded by the renderer file's limits: one process, so its
+    // `concurrency` holds for all clients together.
+    let server = PolarionMcp::new(
+        config,
+        selection,
+        Transport::Http,
+        exchange,
+        markdown,
+        renderers,
+    );
     match runtime.block_on(http::run(&addr, server, settings)) {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {
@@ -207,4 +237,47 @@ fn grammars(
     let markdown = MarkdownSettings::new(config.syntaxes.clone());
     markdown.syntaxes().map_err(|e| e.message)?;
     Ok(markdown)
+}
+
+/// The renderer file of `POLARION_RENDERERS` (or `--renderers`), else the config file's
+/// `renderers`, loaded now: a broken one stops the server before it serves anything. The file
+/// and the programs it runs must not be inside the exchange folder (and the file must not contain
+/// it): clients write files there, and must not plant a renderer or its configuration.
+fn renderers(
+    config: &Config,
+    from_config_file: Option<&Path>,
+    exchange: Option<&files::Exchange>,
+) -> Result<RendererSettings, String> {
+    let Some(file) = config.renderers.as_deref().or(from_config_file) else {
+        return Ok(RendererSettings::none());
+    };
+    let inside = |path: &Path| {
+        exchange.is_some_and(|exchange| {
+            // A path that does not resolve is reported by the load.
+            path.canonicalize().is_ok_and(|path| {
+                path.starts_with(exchange.dir()) || exchange.dir().starts_with(&path)
+            })
+        })
+    };
+    let refused = |what: &str, path: &Path| {
+        format!(
+            "renderer file {}: {what} {} is inside the exchange folder POLARION_MCP_FILES ({}) or \
+             contains it; keep renderers where clients cannot write",
+            file.display(),
+            path.display(),
+            exchange
+                .map(|e| e.dir().display().to_string())
+                .unwrap_or_default()
+        )
+    };
+    if inside(file) {
+        return Err(refused("the file", file));
+    }
+    let settings = RendererSettings::load(file).map_err(|e| e.message)?;
+    if let Some(program) = settings.programs().iter().find(|p| inside(p)) {
+        return Err(refused("the program", program));
+    }
+    // What a failed renderer printed is logged as every other message of the server is.
+    settings.log_as("polarion mcp");
+    Ok(settings)
 }

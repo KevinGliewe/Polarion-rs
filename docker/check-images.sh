@@ -6,7 +6,8 @@
 # The binary runs in both, the CLI image has the server too, an unknown profile is refused, every
 # built-in polarion-mcp profile starts (its config file is read and checked; the server then waits
 # for an MCP client on stdin, which is closed here), the CLI's profiles exist, `read-only` removes
-# the write scope in both images, and in the polarion-mcp image it refuses write options.
+# the write scope in both images, in the polarion-mcp image it refuses write options, and both can
+# kill a process group as the diagram renderers' runner does.
 set -eu
 cli="$1"
 mcp="$2"
@@ -56,3 +57,19 @@ for option in --write-projects=X --allow-global-writes --write-targets=X-1; do
     fi
 done
 echo "$mcp read-only: write options refused"
+
+# A renderer is killed with the processes it started, by its process group: with /bin/kill, else
+# with the kill built into /bin/sh (slim Debian has no kill program), as `kill_group` in
+# crates/polarion-commands/src/renderers.rs does it. A process that waits in a group of its own
+# must end by SIGKILL (exit status 137).
+for image in "$cli" "$mcp"; do
+    docker run --rm --entrypoint sh "$image" -c '
+        if [ -x /bin/kill ]; then kill=/bin/kill; else kill=kill; fi
+        setsid sleep 60 &
+        pid=$!
+        sleep 1
+        "$kill" -s KILL -- "-$pid"
+        wait "$pid"
+        [ $? -eq 137 ]'
+    echo "$image: a process group is killed"
+done

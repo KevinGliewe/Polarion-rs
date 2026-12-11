@@ -153,6 +153,7 @@ fn command_results_match_their_schemas() {
     valid(&MarkdownUpdate::default());
     let diagram = |name: &str, attachment: Option<&str>, uploaded| DiagramAttachment {
         file_name: name.into(),
+        language: name.split('-').next().unwrap().into(),
         attachment: attachment.map(Into::into),
         uploaded,
     };
@@ -165,8 +166,8 @@ fn command_results_match_their_schemas() {
                 true,
             ),
             diagram(
-                "mermaid-fedcba9876543210.svg",
-                Some("2-mermaid-fedcba9876543210.svg"),
+                "d2-fedcba9876543210.png",
+                Some("2-d2-fedcba9876543210.png"),
                 false,
             ),
             // Written as a code block.
@@ -190,6 +191,12 @@ fn command_results_match_their_schemas() {
     let validator = jsonschema::validator_for(&output_schema_of::<MarkdownUpdate>()).unwrap();
     assert!(!validator.is_valid(&json!({})), "`updated` is always there");
     assert!(!validator.is_valid(&json!({"updated": true, "diagrams": [{"attachment": "a"}]})));
+    assert!(
+        !validator.is_valid(
+            &json!({"updated": true, "diagrams": [{"fileName": "mermaid-0123456789abcdef.svg"}]})
+        ),
+        "a diagram always has its language"
+    );
     // Agents read the description: no rustdoc links.
     let schema = output_schema_of::<MarkdownUpdate>();
     let description = schema["description"].as_str().unwrap();

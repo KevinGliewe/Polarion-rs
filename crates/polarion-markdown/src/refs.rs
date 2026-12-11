@@ -2,6 +2,7 @@
 
 use std::collections::BTreeSet;
 
+use crate::diagram::DiagramKinds;
 use crate::html::percent_decode;
 use crate::styles::ATTACHMENT_SCHEME;
 
@@ -40,11 +41,18 @@ pub(crate) fn attachment_id(url: &str) -> Option<String> {
     (!id.is_empty()).then(|| id.into_owned())
 }
 
-/// The [`attachment_refs`] whose file name is a diagram's ([`crate::mermaid::is_diagram_file`]).
+/// The [`attachment_refs`] whose file name is a mermaid diagram's
+/// ([`crate::mermaid::is_diagram_file`]).
 pub fn diagram_refs(html: &str) -> BTreeSet<String> {
+    diagram_refs_with(html, &DiagramKinds::new())
+}
+
+/// The [`attachment_refs`] whose file name is a diagram's, mermaid's or one of these kinds'
+/// ([`crate::diagram::is_diagram_file`]).
+pub fn diagram_refs_with(html: &str, kinds: &DiagramKinds) -> BTreeSet<String> {
     attachment_refs(html)
         .into_iter()
-        .filter(|id| crate::mermaid::is_diagram_file(attachment_file_name(id)))
+        .filter(|id| crate::diagram::is_diagram_file(attachment_file_name(id), kinds))
         .collect()
 }
 
@@ -55,7 +63,7 @@ pub fn image_urls(markdown: &str) -> Vec<String> {
     let options = crate::ToHtmlOptions {
         work_items: crate::WorkItemIds::Off,
         highlight: false,
-        syntaxes: crate::Syntaxes::default(),
+        ..crate::ToHtmlOptions::default()
     };
     let html = crate::to_html(markdown, &options);
     let mut urls: Vec<String> = Vec::new();
@@ -138,6 +146,38 @@ mod tests {
                 "1-mermaid-0123456789abcdef.svg",
                 "mermaid-fedcba9876543210.svg"
             ]
+        );
+    }
+
+    #[test]
+    fn diagram_refs_of_kinds() {
+        use crate::diagram::{DiagramFormat, DiagramKind};
+
+        let html = concat!(
+            r#"<img src="workitemimg:1-mermaid-0123456789abcdef.svg"><img src="workitemimg:2-d2-0123456789abcdef.svg">"#,
+            r#"<img src="workitemimg:3-d2-0123456789abcdef.png"><img src="workitemimg:4-dot-0123456789abcdef.svg">"#,
+            r#"<img src="workitemimg:5-plant_uml-0123456789abcdef.png">"#,
+        );
+        let kinds: DiagramKinds = [
+            DiagramKind::new("d2", DiagramFormat::Svg, "").unwrap(),
+            DiagramKind::new("plant_uml", DiagramFormat::Png, "").unwrap(),
+        ]
+        .into_iter()
+        .collect();
+        assert_eq!(
+            diagram_refs_with(html, &kinds)
+                .into_iter()
+                .collect::<Vec<_>>(),
+            [
+                "1-mermaid-0123456789abcdef.svg",
+                "2-d2-0123456789abcdef.svg",
+                "3-d2-0123456789abcdef.png",
+                "5-plant_uml-0123456789abcdef.png"
+            ]
+        );
+        assert_eq!(
+            diagram_refs(html).into_iter().collect::<Vec<_>>(),
+            ["1-mermaid-0123456789abcdef.svg"]
         );
     }
 

@@ -638,7 +638,7 @@ fn squeeze(s: &str) -> String {
 
 /// CSS escapes decoded: `\` + up to six hex digits (and one following whitespace) is that
 /// character, `\` + a line break nothing, `\` + any other character that character.
-fn css_unescape(s: &str) -> Cow<'_, str> {
+pub(crate) fn css_unescape(s: &str) -> Cow<'_, str> {
     if !s.contains('\\') {
         return Cow::Borrowed(s);
     }

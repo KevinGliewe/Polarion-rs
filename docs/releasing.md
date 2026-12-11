@@ -94,8 +94,8 @@ cache and never writes it (`save-if: false`); the `publish` job uses none.
 
 - **Steps:** both targets are built with the GitHub Actions cache (the `test` stage, and with it the workspace's
   tests, runs once for both), loaded, checked by [`docker/check-images.sh`](../docker/check-images.sh) (no Polarion
-  server: the binaries run, every built-in profile starts, `read-only` removes the write scope), and only then
-  pushed from the cache.
+  server: the binaries run, every built-in profile starts, `read-only` removes the write scope, a process group
+  can be killed as the diagram renderers' runner kills one), and only then pushed from the cache.
 - **Platform:** `linux/amd64` only.
 - **Setup** (Settings > Secrets and variables > Actions): the secrets `DOCKERHUB_USERNAME` and `DOCKERHUB_TOKEN`
   (an access token with Read & Write); the variable `DOCKERHUB_NAMESPACE` when the repositories belong to an

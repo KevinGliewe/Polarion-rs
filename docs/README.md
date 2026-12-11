@@ -19,7 +19,7 @@ flowchart LR
 | [Architecture](architecture.md) | The crate layers, why SOAP is the backbone, where each concern lives, one call from end to end |
 | [SOAP client](soap-client.md) | `polarion-soap` at run time: envelopes, the shared session and its renewal, the read-only allowlist, the write filter, untyped values, errors |
 | [Library](library.md) | `polarion`: area handles, domain types and conversions, the write guard and restricted mode, the coverage contract |
-| [Markdown](markdown.md) | `polarion-markdown` and descriptions as Markdown: both conversions, mermaid diagrams as SVG attachments, the request sequences |
+| [Markdown](markdown.md) | `polarion-markdown` and descriptions as Markdown: both conversions, mermaid diagrams as SVG attachments, diagrams of other languages and the programs that render them, the request sequences, security |
 | [Commands](commands.md) | `polarion-commands` and its macros: command DTOs, the generated catalog, JSON arguments, output schemas |
 | [Front ends](front-ends.md) | The `polarion` CLI and its MCP server (`polarion mcp`, crate `polarion-mcp`): dispatch, tool selection, attachments, HTTP |
 | [Code generation](code-generation.md) | `xtask`: the SOAP client from the WSDLs |

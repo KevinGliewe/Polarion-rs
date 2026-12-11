@@ -29,7 +29,8 @@ pub(super) enum LBlock {
     Quote(usize, Vec<LBlock>),
     Alert(AlertType, Option<String>, Vec<LBlock>),
     Code(String, String),
-    Diagram(String),
+    /// A diagram image read back: language and source.
+    Diagram(String, String),
     List {
         ordered: bool,
         start: usize,
@@ -50,7 +51,7 @@ impl LBlock {
     /// The kinds the block starts and ends with in the HTML read (for the separators).
     pub(super) fn kinds(&self) -> (BlockKind, BlockKind) {
         match self {
-            LBlock::Para(_) | LBlock::Heading(..) | LBlock::MathBlock(_) | LBlock::Diagram(_) => {
+            LBlock::Para(_) | LBlock::Heading(..) | LBlock::MathBlock(_) | LBlock::Diagram(..) => {
                 (BlockKind::Text, BlockKind::Text)
             }
             LBlock::Raw(html) => html::raw_block_kinds(html),
@@ -321,7 +322,7 @@ fn convert(block: Block, keep: bool) -> LBlock {
         Block::Quote(depth, c) => LBlock::Quote(depth, blocks(c, keep)),
         Block::Alert(kind, title, c) => LBlock::Alert(kind, title, blocks(c, keep)),
         Block::Code(lang, text) => LBlock::Code(lang, text),
-        Block::Diagram(source) => LBlock::Diagram(source),
+        Block::Diagram(language, source) => LBlock::Diagram(language, source),
         Block::List {
             ordered,
             start,

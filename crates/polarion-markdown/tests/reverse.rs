@@ -11,8 +11,8 @@
 //! (`> ` and two spaces).
 
 use polarion_markdown::{
-    DiagramAttachments, DiagramSources, RawHtml, ToHtmlOptions, ToMarkdownOptions, WorkItemIds,
-    mermaid, to_html, to_html_with_diagrams, to_markdown, to_markdown_report,
+    DiagramAttachments, DiagramSource, DiagramSources, RawHtml, ToHtmlOptions, ToMarkdownOptions,
+    WorkItemIds, mermaid, to_html, to_html_with_diagrams, to_markdown, to_markdown_report,
     to_markdown_with_diagrams,
 };
 
@@ -1411,7 +1411,9 @@ mod diagrams {
     }
 
     fn sources() -> DiagramSources {
-        [(id(), SOURCE.to_owned())].into_iter().collect()
+        [(id(), DiagramSource::mermaid(SOURCE))]
+            .into_iter()
+            .collect()
     }
 
     fn attachment_image() -> String {
@@ -1448,9 +1450,12 @@ mod diagrams {
             id()
         );
         assert_eq!(convert(&html, &keep(), &sources()), FENCE);
-        let spaced: DiagramSources = [("2-my diagram.svg".to_owned(), SOURCE.to_owned())]
-            .into_iter()
-            .collect();
+        let spaced: DiagramSources = [(
+            "2-my diagram.svg".to_owned(),
+            DiagramSource::mermaid(SOURCE),
+        )]
+        .into_iter()
+        .collect();
         let html = r#"<img src="workitemimg:2-my%20diagram.svg" style="max-width: 650px;"/>"#;
         assert_eq!(convert(html, &keep(), &spaced), FENCE);
     }
@@ -1536,7 +1541,9 @@ mod diagrams {
         let attachments: DiagramAttachments = [(diagram.file_name.clone(), id.clone())]
             .into_iter()
             .collect();
-        let sources: DiagramSources = [(id, diagram.source.clone())].into_iter().collect();
+        let sources: DiagramSources = [(id, DiagramSource::mermaid(diagram.source.clone()))]
+            .into_iter()
+            .collect();
         let html = to_html_with_diagrams(markdown, &ToHtmlOptions::default(), &attachments);
         assert!(
             html.starts_with("<img src=\"workitemimg:1-mermaid-"),

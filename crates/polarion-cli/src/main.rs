@@ -11,8 +11,8 @@ use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as BASE64;
 use clap::Parser as _;
 use polarion_commands::{
-    AnyCommand, CommandError, Config, Context, Entry, LocalFiles, MarkdownSettings, View, catalog,
-    find,
+    AnyCommand, CommandError, Config, Context, Entry, LocalFiles, MarkdownSettings,
+    RendererSettings, View, catalog, find,
 };
 use serde_json::{Value, json};
 
@@ -59,12 +59,19 @@ async fn run(globals: &Globals, config: &Config, command: AnyCommand) -> ExitCod
     // Read by the first Markdown write that needs the grammars: other commands never fail on
     // a broken one.
     let markdown = MarkdownSettings::new(config.syntaxes.clone());
-    let result = match config.connect() {
-        Ok(polarion) => {
+    // The renderer file is checked with the rest of the configuration: a broken one stops every
+    // command, before anything is sent.
+    let renderers = match &config.renderers {
+        Some(file) => RendererSettings::load(file),
+        None => Ok(RendererSettings::none()),
+    };
+    let result = match renderers.and_then(|r| config.connect().map(|p| (p, r))) {
+        Ok((polarion, renderers)) => {
             // The paths on a command line are the user's own.
             let cx = Context::new(&polarion, config.project.as_deref())
                 .with_files(LocalFiles::Unrestricted)
-                .with_markdown(&markdown);
+                .with_markdown(&markdown)
+                .with_renderers(&renderers);
             let result = command.run(&cx).await;
             // Every login opens a session on the server (which may hold a license); end it.
             let _ = polarion.logout().await;

@@ -16,9 +16,10 @@ use comrak::nodes::{
     AstNode, ListType, NodeCodeBlock, NodeList, NodeTable, NodeValue, TableAlignment,
 };
 
+use crate::diagram::{self, DiagramKinds};
 use crate::html::{self, push_attr, push_text};
 use crate::styles::{self, Alert, Align, BlockKind};
-use crate::{DiagramAttachments, ToHtmlOptions, highlight, mermaid, parse};
+use crate::{DiagramAttachments, ToHtmlOptions, highlight, parse};
 
 use inline::Ctx;
 
@@ -104,14 +105,19 @@ pub(crate) fn top_blocks<'a>(
         .collect()
 }
 
-/// The mermaid blocks [`emit_document`] reaches, in document order (repeats and empty blocks
-/// included): the ones it writes as images when their attachments are known. Blocks nested deeper
-/// than [`MAX_DEPTH`] are not among them, since they are written as text.
-pub(crate) fn reached_diagrams<'a>(root: &'a AstNode<'a>) -> Vec<mermaid::Diagram> {
+/// The diagram blocks [`emit_document`] reaches with these kinds, mermaid's included, in
+/// document order (repeats and empty blocks included): the ones it writes as images when their
+/// attachments are known. Blocks nested deeper than [`MAX_DEPTH`] are not among them, since they
+/// are written as text.
+pub(crate) fn reached_diagrams<'a>(
+    root: &'a AstNode<'a>,
+    kinds: &DiagramKinds,
+) -> Vec<diagram::Diagram> {
     let options = ToHtmlOptions {
         work_items: crate::WorkItemIds::Off,
         highlight: false,
         syntaxes: crate::Syntaxes::default(),
+        diagrams: kinds.clone(),
     };
     let diagrams = DiagramAttachments::new();
     let mut emitter = Emitter {
@@ -196,8 +202,8 @@ struct Emitter<'a, 'o> {
     highlight_budget: highlight::Budget,
     /// A raw `<a>` is open where the HTML written so far ends: ids are not linked.
     raw_link: bool,
-    /// The mermaid blocks reached so far ([`reached_diagrams`]).
-    reached: Vec<mermaid::Diagram>,
+    /// The diagram blocks reached so far ([`reached_diagrams`]).
+    reached: Vec<diagram::Diagram>,
 }
 
 /// Whether a node is inline content (`Raw` included).
@@ -292,7 +298,7 @@ impl<'a> Emitter<'a, '_> {
                 out.push(Block::boxed(html));
             }
             NodeValue::BlockDirective(directive) => {
-                // Words split as in code block info strings (`mermaid::is_mermaid_info`).
+                // Words split as in code block info strings (`DiagramKinds::diagram`).
                 let info = directive.info.trim();
                 let (name, title) = info.split_once(char::is_whitespace).unwrap_or((info, ""));
                 let html = match Alert::named(name) {
@@ -359,14 +365,15 @@ impl<'a> Emitter<'a, '_> {
         out
     }
 
-    /// A code block: a `<pre>`; a diagram with an attachment its image; a `math` block a display
+    /// A code block: a `<pre>`; a diagram (mermaid, or a language of
+    /// [`ToHtmlOptions::diagrams`]) with an attachment its image; a `math` block a display
     /// formula. The language is the first word of the info string, as written (words end at any
-    /// whitespace, as for [`mermaid::is_mermaid_info`]).
+    /// whitespace, as for [`DiagramKinds::diagram`]). A mermaid block without its image is never
+    /// highlighted; one of another diagram language is, when a grammar knows it.
     fn code_block(&mut self, code: &NodeCodeBlock) -> Block {
         let lang = code.info.split_whitespace().next().unwrap_or("");
-        let mermaid = mermaid::is_mermaid_info(&code.info);
-        if mermaid {
-            let diagram = mermaid::diagram(&code.literal);
+        let mermaid = lang.eq_ignore_ascii_case(diagram::MERMAID);
+        if let Some(diagram) = self.options.diagrams.diagram(&code.info, &code.literal) {
             let image = self.diagrams.get(&diagram.file_name).map(|id| {
                 let mut out = format!("<img src=\"{}", styles::ATTACHMENT_SCHEME);
                 push_attr(&mut out, &html::percent_encode(id));
@@ -578,7 +585,7 @@ mod tests {
     use comrak::nodes::{AstNode, NodeValue};
 
     use super::*;
-    use crate::WorkItemIds;
+    use crate::{WorkItemIds, mermaid};
 
     const LINK: &str = r#"<span class="polarion-rte-link" data-type="workItem" id="fake" data-item-id="PROJ-12" data-option-id="long"></span>"#;
 

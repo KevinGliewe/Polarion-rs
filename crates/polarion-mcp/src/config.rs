@@ -1,6 +1,7 @@
 //! Which tools the server offers: the optional config file (`--config`, `POLARION_MCP_CONFIG`)
-//! and `POLARION_MCP_TOOLS`, resolved against the command catalog; and which commands need their
-//! area's guide first (`require_guides`, `POLARION_MCP_REQUIRE_GUIDES`).
+//! and `POLARION_MCP_TOOLS`, resolved against the command catalog; which commands need their
+//! area's guide first (`require_guides`, `POLARION_MCP_REQUIRE_GUIDES`); and the renderer file
+//! the file names (`renderers`), unless `POLARION_RENDERERS` (or `--renderers`) names one.
 //!
 //! Selectors name commands (`items.delete`, `items.*`, `*.delete`) or tools (`get_work_item`,
 //! `items_add_hyperlink`, `polarion_call`); `*` is a wildcard, `default` is the curated set and
@@ -8,7 +9,7 @@
 //! enabled.
 
 use std::collections::BTreeSet;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use polarion_commands::{Entry, catalog, find, split_list};
 use serde::Deserialize;
@@ -133,6 +134,8 @@ struct File {
     output_schemas: Option<bool>,
     /// Which commands need their area's guide first.
     require_guides: Option<RequireGuides>,
+    /// The renderer file; relative to the config file's folder.
+    renderers: Option<PathBuf>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -166,6 +169,9 @@ pub struct Selection {
     /// Which commands need their area's guide first; `None` when `polarion_guide` is disabled
     /// (and nothing else was asked for).
     pub require_guides: RequireGuides,
+    /// The config file's renderer file (`renderers`), a relative path resolved against the config
+    /// file's folder. `POLARION_RENDERERS` and `--renderers` win over it.
+    pub renderers: Option<PathBuf>,
 }
 
 impl Default for Selection {
@@ -244,6 +250,20 @@ impl Selection {
         } else if let Some(required) = require_guides {
             selection.require_guides = required;
         }
+        selection.renderers = match (file.renderers, path) {
+            (Some(renderers), _) if renderers.as_os_str().is_empty() => {
+                return Err(in_file("renderers", "an empty path".into()));
+            }
+            (Some(renderers), Some(path)) if renderers.is_relative() => {
+                let dir = std::path::absolute(path)
+                    .map_err(|e| in_file("renderers", e.to_string()))?
+                    .parent()
+                    .map(Path::to_owned)
+                    .unwrap_or_default();
+                Some(dir.join(renderers))
+            }
+            (renderers, _) => renderers,
+        };
         Ok(selection)
     }
 
@@ -297,6 +317,7 @@ impl Selection {
             disabled,
             output_schemas,
             require_guides: RequireGuides::default(),
+            renderers: None,
         }
     }
 
@@ -763,5 +784,32 @@ require_guides = \"all\"",
         );
         let env = Selection::load(None, Some("default,itmes.*"), None, false).unwrap_err();
         assert!(env.starts_with("POLARION_MCP_TOOLS: `itmes.*`"), "{env}");
+    }
+
+    #[test]
+    fn the_renderer_file_is_found_next_to_the_config_file() {
+        // The config file of `selection` is in the temporary folder.
+        let dir = std::path::absolute(std::env::temp_dir()).unwrap();
+        let renderers = |toml: &str| selection(toml).map(|s| s.renderers);
+        assert_eq!(
+            renderers("renderers = \"renderers.toml\""),
+            Ok(Some(dir.join("renderers.toml")))
+        );
+        assert_eq!(
+            renderers("renderers = \"sub/r.toml\""),
+            Ok(Some(dir.join("sub/r.toml")))
+        );
+        let absolute = dir.join("elsewhere.toml");
+        assert_eq!(
+            renderers(&format!("renderers = '{}'", absolute.display())),
+            Ok(Some(absolute))
+        );
+        assert_eq!(renderers(""), Ok(None));
+        assert!(
+            renderers("renderers = \"\"")
+                .unwrap_err()
+                .contains("`renderers`: an empty path")
+        );
+        assert_eq!(Selection::default().renderers, None);
     }
 }

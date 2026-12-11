@@ -23,6 +23,10 @@ Configuration comes from the environment (or the global options):
                                  Markdown writes: folders (their *.sublime-syntax files) and
                                  files, a path list (; on Windows, : elsewhere); read by the
                                  first Markdown write, which fails if one does not load
+  POLARION_RENDERERS             the renderer file (TOML): diagram languages besides mermaid
+                                 and the programs that render them; loaded at the start of
+                                 every command, which fails if it does not load or a program
+                                 is not found
 Write targets: refused even for them are creates, deletes of whole objects, workflow actions,
 status and resolution changes, and the body of a document that holds work items. Allowed are
 their attachments, work records and test records, deleting those included. Every object a write
@@ -95,6 +99,12 @@ pub struct Global {
     /// *.sublime-syntax files) and files, as a path list (`;` on Windows, `:` elsewhere)
     #[arg(long, value_name = "PATHS", env = "POLARION_SYNTAXES", global = true)]
     pub syntaxes: Option<OsString>,
+    /// The renderer file (TOML): diagram languages besides mermaid and the programs that render
+    /// them; loaded at the start, a broken one stops the command [env: POLARION_RENDERERS]
+    // Not read from POLARION_RENDERERS by clap, which would refuse an empty path: an empty
+    // variable is "not set" (`Config::from_env`), as `-e POLARION_RENDERERS=` passes it on.
+    #[arg(long, value_name = "FILE", global = true)]
+    pub renderers: Option<PathBuf>,
     /// Print JSON (pretty on a terminal, compact otherwise)
     #[arg(long, global = true)]
     pub json: bool,
@@ -151,7 +161,7 @@ fn flag(value: &str) -> Result<bool, String> {
 
 impl Global {
     /// The connection settings: the environment, overridden by the options (clap already
-    /// merged the environment into them, except for the write targets).
+    /// merged the environment into them, except for the write targets and the renderer file).
     pub fn config(&self) -> Config {
         let mut config = Config::from_env();
         config.url = self.url.clone().or(config.url);
@@ -172,6 +182,9 @@ impl Global {
         }
         if let Some(syntaxes) = &self.syntaxes {
             config.syntaxes = split_paths(syntaxes);
+        }
+        if let Some(renderers) = &self.renderers {
+            config.renderers = Some(renderers.clone());
         }
         config
     }
@@ -235,6 +248,23 @@ mod tests {
         assert_eq!(
             opts.global.config().syntaxes,
             [PathBuf::from("a"), PathBuf::from("b/c.sublime-syntax")]
+        );
+    }
+
+    #[test]
+    fn the_renderer_file_is_a_global_option() {
+        let opts = Opts::try_parse_from([
+            "polarion",
+            "items",
+            "get",
+            "P-1",
+            "--renderers",
+            "renderers.toml",
+        ])
+        .unwrap();
+        assert_eq!(
+            opts.global.config().renderers,
+            Some(PathBuf::from("renderers.toml"))
         );
     }
 
