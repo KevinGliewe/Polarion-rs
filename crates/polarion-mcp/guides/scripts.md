@@ -53,7 +53,7 @@ helps: `names: list[str] = ids`.
 A script stops with `scriptLimit` and the name of the limit:
 
 - `time`: interpreter time; `wallClock`: the whole run, waiting for commands included.
-- `calls`, `writes`: the number of command calls and of write calls.
+- `calls`: command calls, imports and sleeps together; `writes`: write calls.
 - `memory`, `recursion`, `sleep`.
 - `print`, `result`, `source`: the bytes printed, of the result, of the script.
 

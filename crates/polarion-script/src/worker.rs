@@ -40,6 +40,8 @@ const CALL: &str = "call";
 const TRY_CALL: &str = "try_call";
 /// The package of the generated modules.
 const PACKAGE: &str = "polarion";
+/// The most bytes of `print()` output one frame carries: far below the frame limit.
+const PRINT_CHUNK: usize = 1 << 20;
 /// What the type checker names the globals' stub file (its stem is star-imported).
 const GLOBALS_STUB: &str = "polarion_globals.pyi";
 
@@ -77,7 +79,17 @@ pub(crate) fn serve(
         _ => return Err(FrameError::Protocol("the first frame is not a start")),
     };
     let end = Run::new(&start, input, output).execute(&start, arm_memory)?;
-    write_frame(output, &FromWorker::Done(end))
+    match write_frame(output, &FromWorker::Done(end)) {
+        // Over the frame limit: reported as the result limit, not as a broken worker.
+        Err(FrameError::TooLarge(size)) => {
+            let end = End::Limit {
+                limit: "result".into(),
+                message: format!("the result has more than {size} bytes as JSON, too many to send"),
+            };
+            write_frame(output, &FromWorker::Done(end))
+        }
+        written => written,
+    }
 }
 
 /// One script run.
@@ -397,7 +409,16 @@ impl<'io, R: Read, W: Write> Run<'io, R, W> {
     fn ask(&mut self, command: String, args: Value) -> Result<CallOutcome, FrameError> {
         self.next_id += 1;
         let id = self.next_id;
-        write_frame(self.output, &FromWorker::Call { id, command, args })?;
+        match write_frame(self.output, &FromWorker::Call { id, command, args }) {
+            // Nothing was written: the script gets the error.
+            Err(FrameError::TooLarge(size)) => {
+                return Ok(CallOutcome::Err {
+                    code: "tooLarge".into(),
+                    message: format!("the arguments have {size} bytes as JSON, too many to send"),
+                });
+            }
+            written => written?,
+        }
         match read_frame::<ToWorker>(self.input)? {
             Some(ToWorker::Reply { id: reply, outcome }) if reply == id => Ok(outcome),
             Some(_) => Err(FrameError::Protocol("a reply to another call")),
@@ -498,11 +519,19 @@ impl<'io, R: Read, W: Write> Run<'io, R, W> {
         }
         let exception = exc.exc_type().to_string();
         let message = exc.message().unwrap_or_default().to_owned();
+        // Monty's own messages (`ResourceError`'s); an exception the script raises with another
+        // message is an exception. A refused allocation is a `MemoryError` without a message.
+        // A syntax error here comes from `eval`/`exec` at run time: an exception too.
         let limit = match exc.exc_type() {
             ExcType::TimeoutError if message.contains("time limit exceeded") => Some("time"),
-            ExcType::MemoryError => Some("memory"),
-            ExcType::RecursionError => Some("recursion"),
-            ExcType::SyntaxError => return invalid(exc.to_string()),
+            ExcType::MemoryError
+                if message.is_empty() || message.starts_with("memory limit exceeded") =>
+            {
+                Some("memory")
+            }
+            ExcType::RecursionError if message == "maximum recursion depth exceeded" => {
+                Some("recursion")
+            }
             _ => None,
         };
         if let Some(limit) = limit {
@@ -545,14 +574,27 @@ impl<'a, W: Write> Printer<'a, W> {
         self.failed.map_or(Ok(()), Err)
     }
 
-    fn send(&mut self, text: String) -> Result<(), MontyException> {
+    /// Send `text` in frames of at most [`PRINT_CHUNK`] bytes.
+    fn send(&mut self, text: &str) -> Result<(), MontyException> {
         let closed = || MontyException::new(ExcType::RuntimeError, Some("output closed".into()));
-        if self.failed.is_some() {
-            return Err(closed());
-        }
-        if let Err(e) = write_frame(self.output, &FromWorker::Print { text }) {
-            self.failed = Some(e);
-            return Err(closed());
+        let mut rest = text;
+        while !rest.is_empty() {
+            if self.failed.is_some() {
+                return Err(closed());
+            }
+            let mut end = rest.len().min(PRINT_CHUNK);
+            while !rest.is_char_boundary(end) {
+                end -= 1;
+            }
+            let (chunk, tail) = rest.split_at(end);
+            let print = FromWorker::Print {
+                text: chunk.to_owned(),
+            };
+            if let Err(e) = write_frame(self.output, &print) {
+                self.failed = Some(e);
+                return Err(closed());
+            }
+            rest = tail;
         }
         Ok(())
     }
@@ -560,11 +602,11 @@ impl<'a, W: Write> Printer<'a, W> {
 
 impl<W: Write> PrintWriterCallback for Printer<'_, W> {
     fn stdout_write(&mut self, output: std::borrow::Cow<'_, str>) -> Result<(), MontyException> {
-        self.send(output.into_owned())
+        self.send(&output)
     }
 
     fn stdout_push(&mut self, end: char) -> Result<(), MontyException> {
-        self.send(end.to_string())
+        self.send(end.encode_utf8(&mut [0; 4]))
     }
 }
 

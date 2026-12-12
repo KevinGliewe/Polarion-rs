@@ -178,6 +178,9 @@ flowchart TD
     kind -- "polarion_describe" --> look2["command(name)"] --> desc["description, write flag,<br/>input and output schema"]
     kind -- "polarion_commands" --> lc["areas, or one area's<br/>enabled commands"]
     kind -- "polarion_guide" --> guide["guide(): Read::mark(area),<br/>Guide::text + project_section"]
+    kind -- "polarion_script" --> script["script(): scripts guide not read → guideRequired;<br/>SCRIPT_SLOTS; run_script (see Scripts)"]
+    script -- "each call of the script" --> host["ScriptHost::call: command(name), among the tools' commands,<br/>then invoke(): admit, files::prepare, run; save_as → files::save"]
+    host --> admit
     exec & exec2 --> admit["admit(): SESSION_BOUND over HTTP → refused;<br/>required_guide() not read → guideRequired"]
     admit --> prep["files::prepare<br/>data-file → base64, take out save_as"]
     prep --> run["run(): Entry::parse → AnyCommand::run(Context),<br/>CPU_BOUND commands inside block_in_place"]
@@ -255,7 +258,7 @@ flowchart TD
 - **Project section:** hidden options are left out, lists stop after 40 entries and custom field keys after 30
   per type. The reads are the library's schema reads, through the server's one client, so they go to the same
   server as everything else and are never writes. A failing read gives a note line instead of an error.
-- **Resources:** the server announces the resources capability; `resources/list` names the seven guides
+- **Resources:** the server announces the resources capability; `resources/list` names the seven guides (eight where `polarion_script` is offered: `scripts`)
   (`polarion://guide/<area>`, `text/markdown`, with their size) and `resources/read` returns the static text,
   without the project section. Reading a resource does not count as reading the guide for the gate.
 - **The gate:** `require_guides` (config file) or `POLARION_MCP_REQUIRE_GUIDES` (wins over the file) is

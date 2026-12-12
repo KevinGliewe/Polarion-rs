@@ -37,7 +37,7 @@ helpers) and Monty's crates, which it pins exactly (`=1.7.0`; `salsa` is pinned 
 | [`protocol.rs`](../crates/polarion-script/src/protocol.rs) | The frames: a big-endian `u32` length and JSON, at most `MAX_FRAME` (32 MiB). `ToWorker::{Start, Reply}`, `FromWorker::{Call, Print, Done}`; `End::{Complete, Invalid, Failed, Limit}` |
 | [`api.rs`](../crates/polarion-script/src/api.rs) | The catalog as Python modules: one per area (`session` excluded, `EXCLUDED_AREAS`), one function per command (`items.back-links` → `items.back_links`), parameters from the argument schema; `Function::arguments` turns a call's arguments into the command's JSON |
 | [`stubs.rs`](../crates/polarion-script/src/stubs.rs) | The `.pyi` stubs of those modules and of the globals (`call`, `try_call`, the inputs); `polarion script --stubs` prints them |
-| [`mapping.rs`](../crates/polarion-script/src/mapping.rs) | JSON to `MontyObject` and back, iterative, at most `MAX_DEPTH` (128) levels; refuses cycles, NaN and infinities, integers outside `i64`/`u64`, keys that are not strings, and shared sub-objects that would expand past a budget. Bytes become `{size, base64}`, dates ISO text |
+| [`mapping.rs`](../crates/polarion-script/src/mapping.rs) | JSON to `MontyObject` and back, iterative, at most `MAX_DEPTH` (120) levels, below serde_json's limit with the frames' wrapping; refuses cycles, NaN and infinities, integers outside `i64`/`u64`, keys that are not strings, and shared sub-objects that would expand past a budget. Bytes become `{size, base64}`, dates ISO text |
 | [`worker.rs`](../crates/polarion-script/src/worker.rs) | `worker_main`: the worker process |
 | [`host.rs`](../crates/polarion-script/src/host.rs) | `run_script`, the `Host` trait the front ends implement, `ScriptOutcome` and `ScriptError` |
 | [`limits.rs`](../crates/polarion-script/src/limits.rs) | `Limits`, with `Limits::cli()` and `Limits::mcp()` |
@@ -95,11 +95,12 @@ directory, and a process group of its own, which the parent kills.
   `EXCLUDED_AREAS` and among the run's commands. Then it counts the call (`max_calls`) and, for a write command
   (`Entry::write`), the write (`max_writes`), and runs it through `Host::call`. A result larger than
   `max_call_result` is answered as the error `tooLarge`. Each call goes into the call log (`CallRecord`).
-- **Output:** `Print` frames go to `print` as they come, up to `max_print` bytes.
+- **Output:** `Print` frames (of at most 1 MiB each) go to `print` as they come, up to `max_print` bytes.
 - **Time:** the wall clock (`wall_clock`) covers the type check and the calls; the interpreter time
   (`interpreter_time`) is Monty's and pauses while the host works.
 - **End:** when a limit is reached, the run is cancelled or the deadline passes, a call that is running finishes
-  first; then the worker's process group is killed. A worker that ends with exit code 65 went over its memory limit
+  first and is logged (the deadline and a cancel cut off only the waiting for the worker, reads and writes); then
+  the worker's process group is killed. A result too large for a frame (32 MiB) is the `result` limit. A worker that ends with exit code 65 went over its memory limit
   (`monty-alloc`'s `exit-code`); one that ends otherwise without a result is `scriptCrashed`.
 
 A script is not a transaction: the calls that wrote before an error stay written. The call log says which.

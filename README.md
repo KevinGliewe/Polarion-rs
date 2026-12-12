@@ -620,7 +620,7 @@ enabled = true          # or POLARION_MCP_SCRIPTS=1
 # The limits, with their defaults:
 timeout = 300           # seconds in all, waiting for commands included
 interpreter_time = 10   # seconds
-max_calls = 1000
+max_calls = 1000        # command calls, imports and sleeps
 max_writes = 50
 max_memory = 256        # MiB
 max_print = 1048576     # bytes

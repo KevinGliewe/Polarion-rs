@@ -14,8 +14,10 @@ use monty_types::unstable::{self, MontyGraph, MontyNode, NodeId, PushValue as _}
 use monty_types::{MontyDate, MontyDateTime, MontyObject, MontyTime, MontyTimeDelta};
 use serde_json::{Map, Number, Value};
 
-/// The deepest nesting either direction converts.
-pub(crate) const MAX_DEPTH: usize = 128;
+/// The deepest nesting either direction converts. Below serde_json's own limit (128 levels) by
+/// more than the frames wrap a value in (`Reply.outcome.result`, `Start.inputs`), so every value
+/// that converts also crosses the pipe.
+pub(crate) const MAX_DEPTH: usize = 120;
 
 /// How many bytes ([`cost`]) a Python value's JSON may take beyond one copy of every node of its
 /// arena: room for sub-objects referenced more than once (`[s] * 1000` for a long string `s`).
