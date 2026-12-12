@@ -9,6 +9,7 @@ flowchart TB
         mcp["polarion-mcp<br/>MCP server, stdio or HTTP<br/>(library, run by polarion mcp)"]
     end
     commands["polarion-commands<br/>one typed command per library method;<br/>the renderer file's process runner"]
+    script["polarion-script<br/>Python scripts (Monty) in a worker process;<br/>the catalog as Python modules"]
     derive["polarion-commands-derive<br/>cmd, cmd_args, registry! macros"]
     lib["polarion<br/>area handles, domain types, write guard"]
     md["polarion-markdown<br/>Markdown and Polarion HTML, mermaid to SVG,<br/>diagram naming, sanitizing, embedding; no I/O"]
@@ -19,6 +20,9 @@ flowchart TB
     cli --> commands
     cli -- "polarion mcp" --> mcp
     mcp --> commands
+    cli -- "polarion script" --> script
+    mcp -- "polarion_script" --> script
+    script --> commands
     derive -. "expands into" .-> commands
     commands --> lib
     lib --> soap
@@ -30,7 +34,8 @@ flowchart TB
 ```
 
 Every arrow is a Cargo dependency (the front ends also use `polarion` types directly). Dependencies only point
-down. There is one binary, `polarion`: its command `mcp` hands over to `polarion_mcp::run`. `polarion-markdown` is pure conversion; `polarion` uses it
+down. There is one binary, `polarion`: its command `mcp` hands over to `polarion_mcp::run`, and it is also the
+worker of Python scripts (`polarion script-worker`, see [Scripts](scripting.md)). `polarion-markdown` is pure conversion; `polarion` uses it
 behind its `markdown` feature (which `polarion-commands` turns on, with `mermaid`, `highlight` and `custom-syntaxes`)
 for descriptions as Markdown. Neither runs a program: the diagrams of languages other than mermaid are rendered by
 the `DiagramRenderer` the caller passes in, which in `polarion-commands` runs the programs of the operator's
@@ -42,6 +47,7 @@ renderer file as processes (the arrow to them is no Cargo dependency).
 | [`polarion`](../crates/polarion) | everything | nothing |
 | [`polarion-markdown`](../crates/polarion-markdown) | everything | nothing |
 | [`polarion-commands`](../crates/polarion-commands) | the DTOs and their `impl Run` | serde, schemas, clap and the catalog, by the macros |
+| [`polarion-script`](../crates/polarion-script) | everything | the Python modules and their stubs, at run time, from the catalog |
 | [`polarion-cli`](../crates/polarion-cli), [`polarion-mcp`](../crates/polarion-mcp) | the front-end plumbing | the commands and tools, at compile or run time, from the catalog |
 
 ## Why SOAP is the backbone
@@ -72,6 +78,8 @@ reachable through a library method, and every library method through a command (
 | Diagrams of configured languages: kinds, names and hashes, source embedding (SVG, PNG `iTXt`), the SVG sanitizer | [`polarion-markdown/src/diagram/`](../crates/polarion-markdown/src/diagram) (`mod.rs`, `embed.rs`, `png.rs`, `sanitize.rs`, `xml.rs`) |
 | The renderer trait, the render loop and its limits, checking a renderer's image | `DiagramRenderer`, `RenderLimits`, `finish` in [`polarion/src/markdown.rs`](../crates/polarion/src/markdown.rs) |
 | The renderer file and its process runner (`RendererSettings`, `ProcessRenderer`) | [`polarion-commands/src/renderers.rs`](../crates/polarion-commands/src/renderers.rs) |
+| Child processes: cleared environment, process groups, killing them (renderers, script workers) | [`polarion-commands/src/process.rs`](../crates/polarion-commands/src/process.rs) |
+| Python scripts: the worker, its protocol, the modules and stubs, the limits | [`polarion-script/src/`](../crates/polarion-script/src), see [Scripts](scripting.md) |
 | Commands, one module per area | [`polarion-commands/src/`](../crates/polarion-commands/src) (`items.rs`, `documents.rs`, ...) |
 | Argument types, result types | [`arg.rs`](../crates/polarion-commands/src/arg.rs), [`output.rs`](../crates/polarion-commands/src/output.rs) |
 | JSON arguments to a typed command | `parse_as` in [`command.rs`](../crates/polarion-commands/src/command.rs) |
@@ -81,6 +89,7 @@ reachable through a library method, and every library method through a command (
 | Which MCP tools are offered | [`polarion-mcp/src/config.rs`](../crates/polarion-mcp/src/config.rs) |
 | Files over MCP (images, exchange folder) | [`polarion-mcp/src/files.rs`](../crates/polarion-mcp/src/files.rs) |
 | MCP over HTTP (bearer token, Host/Origin checks) | [`polarion-mcp/src/http.rs`](../crates/polarion-mcp/src/http.rs) |
+| `polarion script`, `polarion_script` | [`polarion-cli/src/script.rs`](../crates/polarion-cli/src/script.rs), `PolarionMcp::script` in [`server.rs`](../crates/polarion-mcp/src/server.rs) |
 
 ## One call from end to end
 

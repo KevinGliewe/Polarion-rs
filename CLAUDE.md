@@ -4,7 +4,8 @@ Rust workspace: `crates/polarion-soap` (generated SOAP client),
 `crates/polarion` (hand-written library on top of `polarion-soap`), `crates/polarion-markdown` (pure Markdown ↔
 Polarion rich text conversion, mermaid diagrams as SVG, custom highlighting grammars, other diagram languages' images),
 `crates/polarion-commands` (every library method
-as a typed command DTO; macros in `crates/polarion-commands-derive`), `crates/polarion-cli` (the one binary,
+as a typed command DTO; macros in `crates/polarion-commands-derive`), `crates/polarion-script` (Python scripts in
+Monty, run in a worker process, calling the catalog), `crates/polarion-cli` (the one binary,
 `polarion`) and `crates/polarion-mcp` (the MCP server, a library that `polarion mcp` runs), both built from the
 command catalog, `xtask` (code generators).
 The repository is English only: code, comments, docs and commit messages.
@@ -64,10 +65,23 @@ The repository is English only: code, comments, docs and commit messages.
   `POLARION_RENDERERS`/`--renderers`/the MCP config's `renderers`: `ProcessRenderer` runs a configured program without a
   shell, in a temp dir with a cleared environment, killing its process tree on timeout; shared fake renderer for tests
   in `tests/support/`). Only the operator names these files and programs, never Markdown or tool arguments; the MCP
-  server refuses them inside the exchange folder.
+  server refuses them inside the exchange folder. Child processes (renderers, script workers) use `process.rs`
+  (`child_env`, `isolate`, `kill_group`).
+- `polarion-script` (`docs/scripting.md`): Monty `=1.7.0` (salsa pinned `=0.28.5` for `monty-type-checking`; the
+  workspace's MSRV, 1.98, is Monty's). Monty runs only in the worker, `polarion script-worker`: the binary itself,
+  dispatched in `main` before clap or any setting, with `polarion_script::Allocator` as the binary's global allocator
+  (the memory limit). The worker has no credentials and no client; it reaches Polarion only through `Call` frames
+  (`protocol.rs`) that the parent (`run_script` in `host.rs`) checks again (the worker is not trusted: catalog,
+  `EXCLUDED_AREAS`, the run's commands, the call and write budgets) before the front end's `Host` runs them.
+  `api.rs`/`stubs.rs` derive the modules and `.pyi` stubs from the catalog (positional parameters from the clap
+  tree); `mapping.rs` converts JSON iteratively with a depth cap. The CLI reaches every command but `session`'s,
+  local files only in `--files DIR`; the MCP tool `polarion_script` is opt-in (`[scripts]`, `POLARION_MCP_SCRIPTS`),
+  stdio only, needs the `scripts` guide and reaches only `Selection::tools`, each call through `invoke` (`admit`,
+  `files::prepare`, `run`). Tests: `polarion-cli/tests/script.rs` (the built binary as the worker), `mcp.rs`.
 - `polarion-cli` and `polarion-mcp` contain no Polarion logic: the clap tree (`cli.rs`) and the MCP tools
-  (`server.rs`) are generated from the catalog. `polarion mcp` is the hand-written `Top::Mcp` in `cli.rs`; the
-  non-async `main` hands it to `polarion_mcp::run` (`lib.rs`; `run` and `HELP` are the crate's whole public API),
+  (`server.rs`) are generated from the catalog. `polarion mcp` and `polarion script` (`script.rs`) are the
+  hand-written `Top::Mcp` and `Top::Script` in `cli.rs`; the
+  non-async `main` hands it to `polarion_mcp::run` (`lib.rs`; `run` and `HELP` are the crate's whole public API; `run` gets the script worker's path),
   which builds its own runtime, so it must stay outside the CLI's. The server writes nothing but the protocol to
   standard output. CLI text output in `render.rs` (table columns come from the
   command's `View`); JSON output is the library's serde form, don't reshape it. The MCP server is an

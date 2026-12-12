@@ -8,6 +8,9 @@ flowchart LR
     cli["polarion-cli<br/>the polarion binary"] --> commands["polarion-commands"]
     cli -- "polarion mcp" --> mcp["polarion-mcp"]
     mcp --> commands
+    cli -- "polarion script" --> script["polarion-script"]
+    mcp -- "polarion_script" --> script
+    script --> commands
     commands --> lib["polarion"]
     lib --> soap["polarion-soap"]
     lib -- "feature markdown" --> md["polarion-markdown"]
@@ -22,6 +25,7 @@ flowchart LR
 | [Markdown](markdown.md) | `polarion-markdown` and descriptions as Markdown: both conversions, mermaid diagrams as SVG attachments, diagrams of other languages and the programs that render them, the request sequences, security |
 | [Commands](commands.md) | `polarion-commands` and its macros: command DTOs, the generated catalog, JSON arguments, output schemas |
 | [Front ends](front-ends.md) | The `polarion` CLI and its MCP server (`polarion mcp`, crate `polarion-mcp`): dispatch, tool selection, attachments, HTTP |
+| [Scripts](scripting.md) | `polarion-script`: Python scripts in Monty, the worker process, its protocol and limits, `polarion script` and `polarion_script` |
 | [Code generation](code-generation.md) | `xtask`: the SOAP client from the WSDLs |
 | [Testing](testing.md) | Test layers, the coverage chain, the live suite and its safety gate |
 | [Releasing](releasing.md) | The release workflow: semver tags, binaries for each platform, publishing to crates.io |
