@@ -3591,6 +3591,8 @@ items.add_assignee('Sandbox/SB-1', user='jdoe')";
             &[call("polarion_script", json!({"source": script}))],
             &[call("polarion_guide", json!({"area": "work-items"}))],
             &[call("polarion_script", json!({"source": script}))],
+            // Answered before stdin closes: closing it cancels a script that still runs.
+            &[json!({"method": "tools/list"})],
         ],
     )
     .await;
@@ -3617,18 +3619,23 @@ async fn scripts_have_the_limits_of_the_config_file() {
         "require_guides = \"none\"\ndisable = [\"items.count\"]\n[scripts]\nenabled = true\nmax_calls = 2\n",
     )
     .unwrap();
-    let r = session(
+    let r = session_phases(
+        "2025-06-18",
         None,
         &[("POLARION_MCP_CONFIG", config.to_str().unwrap())],
         &[
-            call(
-                "polarion_script",
-                json!({"source": "try_call('items.count', {'query': 'x'})['error']['code']"}),
-            ),
-            call(
-                "polarion_script",
-                json!({"source": "while True:\n    try_call('items.get', {'item': 'P/P-1'})"}),
-            ),
+            &[
+                call(
+                    "polarion_script",
+                    json!({"source": "try_call('items.count', {'query': 'x'})['error']['code']"}),
+                ),
+                call(
+                    "polarion_script",
+                    json!({"source": "while True:\n    try_call('items.get', {'item': 'P/P-1'})"}),
+                ),
+            ],
+            // Answered before stdin closes: closing it cancels a script that still runs.
+            &[json!({"method": "tools/list"})],
         ],
     )
     .await;

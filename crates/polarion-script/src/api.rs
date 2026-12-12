@@ -74,7 +74,7 @@ pub struct Param {
 }
 
 impl Api {
-    /// The catalog without [`EXCLUDED_AREAS`]; with `commands`, only those (`area.name`).
+    /// The catalog without the excluded areas (`session`); with `commands`, only those (`area.name`).
     pub fn new(commands: Option<&[String]>) -> Api {
         let positionals = positionals();
         let mut modules: Vec<Module> = Vec::new();
