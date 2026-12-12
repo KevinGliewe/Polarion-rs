@@ -14,7 +14,9 @@
 //! renderer file: diagram languages besides mermaid and their programs, loaded at startup).
 //! Which tools are offered, and which commands need their area's guide first, comes from the
 //! optional config file (`--config FILE` or `POLARION_MCP_CONFIG`, which may also name the
-//! renderer file), `POLARION_MCP_TOOLS` and `POLARION_MCP_REQUIRE_GUIDES`.
+//! renderer file), `POLARION_MCP_TOOLS` and `POLARION_MCP_REQUIRE_GUIDES`; whether Python
+//! scripts are offered (`polarion_script`, stdio only) from its `[scripts]` table and
+//! `POLARION_MCP_SCRIPTS`.
 
 mod config;
 mod files;
@@ -50,6 +52,16 @@ optional:
                                        plans, wiki; the others -> overview
   renderers = \"renderers.toml\"         the renderer file (below), relative to this file's folder;
                                        POLARION_RENDERERS and --renderers win
+  [scripts]                            polarion_script: Python scripts (Monty, in a worker
+  enabled = true                       process) that call the commands with a tool here; stdio
+                                       only, after polarion_guide scripts (unless require_guides
+                                       is \"none\"); at most 2 at once. Limits (defaults):
+  timeout = 300                          seconds in all
+  interpreter_time = 10                  seconds of interpreter time
+  max_calls = 1000, max_writes = 50      command calls, write calls
+  max_memory = 256                       MiB
+  max_print = 1048576, max_result = 1048576, max_source = 100000   bytes
+  type_check = false                     run without the type check
 Selectors are command names (items.get), tool names (get_work_item) or `default`/`all`;
 `*` is a wildcard. The guides are also resources: polarion://guide/<area>.
 
@@ -73,6 +85,8 @@ Environment (the connection also as options, see `polarion --help`):
                                   over the file
   POLARION_MCP_REQUIRE_GUIDES=X   the config file's `require_guides` (write, all, none); wins
                                   over the file
+  POLARION_MCP_SCRIPTS=1          offer polarion_script (the config file's [scripts] enabled;
+                                  wins over the file; its limits still apply)
   POLARION_MCP_FILES=DIR          exchange folder: attachments and PDFs saved there (save_as),
                                   uploads read from there (data-file)
   POLARION_SYNTAXES=PATHS         .sublime-syntax grammars for highlighting fenced code in the
@@ -109,9 +123,17 @@ Environment (the connection also as options, see `polarion --help`):
 /// a tokio runtime: it builds its own. Diagnostics go to standard error; in stdio mode standard
 /// output carries the protocol only.
 ///
+/// `script_worker` is the program `polarion_script` starts for each script (`polarion
+/// script-worker`, the binary that calls this); without it the tool is not offered.
+///
 /// The exit code is 0 after a clean end and 1 when the configuration is refused or serving
 /// fails.
-pub fn run(config: Config, http: Option<String>, config_file: Option<PathBuf>) -> ExitCode {
+pub fn run(
+    config: Config,
+    http: Option<String>,
+    config_file: Option<PathBuf>,
+    script_worker: Option<PathBuf>,
+) -> ExitCode {
     let http_addr = http.or_else(|| {
         std::env::var("POLARION_MCP_HTTP")
             .ok()
@@ -133,10 +155,14 @@ pub fn run(config: Config, http: Option<String>, config_file: Option<PathBuf>) -
     let guides = std::env::var("POLARION_MCP_REQUIRE_GUIDES")
         .ok()
         .filter(|v| !v.trim().is_empty());
-    let selection = match Selection::load(
+    let scripts = std::env::var("POLARION_MCP_SCRIPTS")
+        .ok()
+        .filter(|v| !v.trim().is_empty());
+    let selection = match Selection::load_with_scripts(
         config_file.as_deref(),
         tools.as_deref(),
         guides.as_deref(),
+        scripts.as_deref(),
         config.writes_enabled(),
     ) {
         Ok(selection) => selection,
@@ -174,6 +200,7 @@ pub fn run(config: Config, http: Option<String>, config_file: Option<PathBuf>) -
             exchange,
             markdown,
             renderers,
+            script_worker,
         )) {
             Ok(()) => ExitCode::SUCCESS,
             Err(message) => {
@@ -189,6 +216,12 @@ pub fn run(config: Config, http: Option<String>, config_file: Option<PathBuf>) -
             return ExitCode::FAILURE;
         }
     };
+    if selection.scripts {
+        eprintln!(
+            "polarion mcp: polarion_script is not offered over HTTP (all clients share one \
+             Polarion session)"
+        );
+    }
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .build()
@@ -202,6 +235,7 @@ pub fn run(config: Config, http: Option<String>, config_file: Option<PathBuf>) -
         exchange,
         markdown,
         renderers,
+        None,
     );
     match runtime.block_on(http::run(&addr, server, settings)) {
         Ok(()) => ExitCode::SUCCESS,

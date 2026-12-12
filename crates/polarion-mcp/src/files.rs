@@ -183,22 +183,34 @@ pub fn prepare(
     Ok((Value::Object(arguments), save_as))
 }
 
+/// The bytes of a byte result (`{"size", "base64"}`).
+fn bytes(value: &Value) -> Result<Vec<u8>, CommandError> {
+    value
+        .get("base64")
+        .and_then(Value::as_str)
+        .and_then(|b| BASE64.decode(b).ok())
+        .ok_or_else(|| CommandError::invalid("the command returned no file content"))
+}
+
+/// Save a byte result in the exchange folder as `name`: `{"savedTo", "size"}`.
+pub fn save(value: &Value, name: &str, exchange: &Exchange) -> Result<Value, CommandError> {
+    let data = bytes(value)?;
+    let path = exchange.write(name, &data)?;
+    Ok(json!({"savedTo": path.display().to_string(), "size": data.len()}))
+}
+
 /// A byte result (`{"size", "base64"}`) as content for the agent.
 pub fn present(
     value: &Value,
     save_as: Option<&str>,
     exchange: Option<&Exchange>,
 ) -> Result<Vec<ContentBlock>, CommandError> {
-    let data = value
-        .get("base64")
-        .and_then(Value::as_str)
-        .and_then(|b| BASE64.decode(b).ok())
-        .ok_or_else(|| CommandError::invalid("the command returned no file content"))?;
     if let (Some(name), Some(exchange)) = (save_as, exchange) {
-        let path = exchange.write(name, &data)?;
-        let saved = json!({"savedTo": path.display().to_string(), "size": data.len()});
-        return Ok(vec![ContentBlock::text(saved.to_string())]);
+        return Ok(vec![ContentBlock::text(
+            save(value, name, exchange)?.to_string(),
+        )]);
     }
+    let data = bytes(value)?;
     let kind = media_type(&data);
     if kind.starts_with("image/") && data.len() <= MAX_IMAGE {
         return Ok(vec![ContentBlock::image(BASE64.encode(&data), kind)]);

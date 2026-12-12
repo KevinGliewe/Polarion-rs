@@ -58,7 +58,9 @@ fn main() -> ExitCode {
                 eprintln!("error: --json and --out do not apply to `polarion mcp`");
                 return ExitCode::from(2);
             }
-            return polarion_mcp::run(config, args.http, args.config);
+            // The server's scripts run in workers: this program as `polarion script-worker`.
+            let worker = std::env::current_exe().ok();
+            return polarion_mcp::run(config, args.http, args.config, worker);
         }
         Top::Script(args) => return script::run(&globals, &config, args),
         Top::Run(cli) => AnyCommand::from(cli),

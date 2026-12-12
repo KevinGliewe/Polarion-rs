@@ -35,6 +35,7 @@ const VARS: &[&str] = &[
     "POLARION_MCP_ALLOWED_HOSTS",
     "POLARION_SYNTAXES",
     "POLARION_RENDERERS",
+    "POLARION_MCP_SCRIPTS",
 ];
 
 fn envelope(header: &str, body: &str) -> String {
@@ -126,8 +127,11 @@ fn listen(mut cmd: std::process::Command) -> Mcp {
         .spawn()
         .expect("binary runs");
     let mut stderr = BufReader::new(child.stderr.take().unwrap());
+    // Notes (a setting that does not apply over HTTP) come before the `listening on` line.
     let mut line = String::new();
-    stderr.read_line(&mut line).unwrap();
+    while stderr.read_line(&mut line).unwrap() > 0 && !line.contains("http://") {
+        line.clear();
+    }
     let url = line
         .split_whitespace()
         .find(|w| w.starts_with("http://"))
@@ -700,6 +704,26 @@ async fn write_tools_are_listed_over_http_only_with_writes() {
             "{names:?}"
         );
     }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn scripts_are_not_offered_over_http() {
+    let mcp = start(None, &[("POLARION_MCP_SCRIPTS", "1")]);
+    let (_, json) = mcp
+        .send(&json!({"jsonrpc": "2.0", "id": 1, "method": "tools/list"}))
+        .await;
+    let json = json.unwrap();
+    let tools = json["result"]["tools"].as_array().unwrap();
+    assert!(tools.iter().all(|t| t["name"] != "polarion_script"));
+    // An unknown tool.
+    let (_, json) = mcp
+        .send(&json!({"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {"name": "polarion_script", "arguments": {"source": "1"}}}))
+        .await;
+    assert_eq!(json.unwrap()["error"]["code"], -32602);
+    let (text, error) = mcp
+        .call(3, "polarion_guide", json!({"area": "scripts"}))
+        .await;
+    assert!(error && text.contains("unknown area"), "{text}");
 }
 
 /// Over HTTP the guides read count for the server process: once one client read an area's

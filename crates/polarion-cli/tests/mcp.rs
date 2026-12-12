@@ -44,6 +44,7 @@ const VARS: &[&str] = &[
     "POLARION_MCP_ALLOWED_HOSTS",
     "POLARION_SYNTAXES",
     "POLARION_RENDERERS",
+    "POLARION_MCP_SCRIPTS",
 ];
 
 fn envelope(header: &str, body: &str) -> String {
@@ -3437,4 +3438,203 @@ async fn paths_are_refused_without_an_exchange_folder() {
         server.received_requests().await.unwrap().is_empty(),
         "nothing may be sent, not even a login"
     );
+}
+
+// ---- scripts (polarion_script)
+
+const SCRIPTS: (&str, &str) = ("POLARION_MCP_SCRIPTS", "1");
+
+#[tokio::test(flavor = "multi_thread")]
+async fn scripts_are_offered_only_when_opted_in() {
+    for on in [false, true] {
+        let env: &[(&str, &str)] = if on { &[SCRIPTS] } else { &[] };
+        let r = session(
+            None,
+            env,
+            &[
+                json!({"method": "tools/list"}),
+                call("polarion_guide", json!({"area": "scripts"})),
+                json!({"method": "resources/list"}),
+            ],
+        )
+        .await;
+        let names = tool_names(&r[1]);
+        assert_eq!(names.contains(&"polarion_script"), on, "{names:?}");
+        let instructions = r[0]["result"]["instructions"].as_str().unwrap();
+        assert_eq!(
+            instructions.contains("polarion_script"),
+            on,
+            "{instructions}"
+        );
+        let (text, error) = tool_text(&r[2]);
+        if on {
+            assert!(!error && text.starts_with("# Scripts"), "{text}");
+        } else {
+            assert!(error && text.contains("unknown area"), "{text}");
+        }
+        let resources = r[3]["result"]["resources"].as_array().unwrap();
+        assert_eq!(
+            resources
+                .iter()
+                .any(|r| r["uri"] == "polarion://guide/scripts"),
+            on
+        );
+    }
+}
+
+/// The text of a script result's report (its second block for an error).
+fn report(response: &Value) -> Value {
+    let content = response["result"]["content"].as_array().unwrap();
+    serde_json::from_str(content.last().unwrap()["text"].as_str().unwrap()).unwrap()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_script_calls_the_commands_of_the_tools() {
+    let server = server().await;
+    for (id, body) in [("P-1", "<id>P-1</id><title>Brakes</title>"), ("P-9", "")] {
+        let unresolvable = if body.is_empty() {
+            r#" unresolvable="true""#
+        } else {
+            ""
+        };
+        Mock::given(path(TRACKER))
+            .and(body_string_contains("getWorkItemById>"))
+            .and(body_string_contains(format!(">{id}<")))
+            .respond_with(xml(&format!(
+                r#"<getWorkItemByIdResponse><getWorkItemByIdReturn uri="{URI}P${{WorkItem}}{id}"{unresolvable}>{body}</getWorkItemByIdReturn></getWorkItemByIdResponse>"#
+            )))
+            .mount(&server)
+            .await;
+    }
+    let script = "\
+from polarion import items
+title = items.get(ids[0])['title']
+no_tool = try_call('items.delete', {'item': 'P/P-1'})
+session = try_call('session.check')
+print('read', title)
+[title, no_tool['error']['code'], session['error']['code']]";
+    let call_script = |source: &str| {
+        call(
+            "polarion_script",
+            json!({"source": source, "inputs": {"ids": ["P/P-1"]}}),
+        )
+    };
+    let r = session_phases(
+        "2025-06-18",
+        Some(&server),
+        &[SCRIPTS],
+        &[
+            &[call_script(script)],
+            &[call("polarion_guide", json!({"area": "scripts"}))],
+            &[
+                call_script(script),
+                call_script("from polarion import items\nitems.get('P/P-9')"),
+                call_script("x: int = 'a'"),
+            ],
+            // Answered before stdin closes: closing it cancels a script that still runs.
+            &[call_script("while True:\n    pass")],
+            &[json!({"method": "tools/list"})],
+        ],
+    )
+    .await;
+    // The guide first; nothing ran.
+    let (text, error) = tool_text(&r[1]);
+    assert!(error && text.starts_with("error (guideRequired)"), "{text}");
+    let (text, error) = tool_text(&r[3]);
+    assert!(!error, "{text}");
+    // Calls the worker refuses never reach the server: `calls` counts the commands run.
+    assert_eq!(
+        report(&r[3]),
+        json!({"result": ["Brakes", "notAllowed", "notAllowed"], "printed": "read Brakes\n", "calls": 1})
+    );
+    // An exception from a command the script did not catch.
+    let (text, error) = tool_text(&r[4]);
+    assert!(error && text.starts_with("error (scriptFailed)"), "{text}");
+    assert!(text.contains("LookupError: notFound"), "{text}");
+    let failed = report(&r[4]);
+    assert_eq!(failed["commandError"]["code"], "notFound");
+    assert_eq!(
+        failed["failedCalls"],
+        json!([{"command": "items.get", "ok": false, "code": "notFound"}])
+    );
+    let (text, error) = tool_text(&r[5]);
+    assert!(error && text.starts_with("error (scriptInvalid)"), "{text}");
+    // The interpreter time of the MCP limits: 10 s.
+    let (text, error) = tool_text(&r[6]);
+    assert!(error && text.starts_with("error (scriptLimit)"), "{text}");
+    assert_eq!(report(&r[6])["limit"], "time");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn script_writes_need_the_area_guide_and_count() {
+    let server = server().await;
+    mock(
+        &server,
+        &["addAssignee>", "assigneeId>jdoe<"],
+        "<addAssigneeResponse><addAssigneeReturn>true</addAssigneeReturn></addAssigneeResponse>",
+    )
+    .await;
+    let script = "\
+from polarion import items
+items.add_assignee('Sandbox/SB-1', user='jdoe')";
+    let env = [
+        SCRIPTS,
+        ("POLARION_WRITE_PROJECTS", "Sandbox"),
+        ("POLARION_MCP_TOOLS", "default,items.add-assignee"),
+    ];
+    let r = session_phases(
+        "2025-06-18",
+        Some(&server),
+        &env,
+        &[
+            &[call("polarion_guide", json!({"area": "scripts"}))],
+            &[call("polarion_script", json!({"source": script}))],
+            &[call("polarion_guide", json!({"area": "work-items"}))],
+            &[call("polarion_script", json!({"source": script}))],
+        ],
+    )
+    .await;
+    let (text, error) = tool_text(&r[2]);
+    assert!(
+        error && text.contains("PermissionError: guideRequired"),
+        "{text}"
+    );
+    assert_eq!(report(&r[2])["commandError"]["code"], "guideRequired");
+    let (text, error) = tool_text(&r[4]);
+    assert!(!error, "{text}");
+    assert_eq!(
+        report(&r[4]),
+        json!({"result": {"changed": true}, "calls": 1, "writes": ["items.add-assignee"]})
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn scripts_have_the_limits_of_the_config_file() {
+    let dir = tempfile::tempdir().unwrap();
+    let config = dir.path().join("mcp.toml");
+    std::fs::write(
+        &config,
+        "require_guides = \"none\"\ndisable = [\"items.count\"]\n[scripts]\nenabled = true\nmax_calls = 2\n",
+    )
+    .unwrap();
+    let r = session(
+        None,
+        &[("POLARION_MCP_CONFIG", config.to_str().unwrap())],
+        &[
+            call(
+                "polarion_script",
+                json!({"source": "try_call('items.count', {'query': 'x'})['error']['code']"}),
+            ),
+            call(
+                "polarion_script",
+                json!({"source": "while True:\n    try_call('items.get', {'item': 'P/P-1'})"}),
+            ),
+        ],
+    )
+    .await;
+    // A disabled command has no tool: scripts cannot call it.
+    assert_eq!(report(&r[1])["result"], "notAllowed");
+    let (text, error) = tool_text(&r[2]);
+    assert!(error && text.starts_with("error (scriptLimit)"), "{text}");
+    assert_eq!(report(&r[2])["limit"], "calls");
 }

@@ -19,6 +19,8 @@ pub enum Guide {
     Tests,
     Plans,
     Wiki,
+    /// `polarion_script`: listed only where the tool is offered.
+    Scripts,
 }
 
 /// The URI prefix of the guide resources.
@@ -35,7 +37,7 @@ const MAX_KEYS: usize = 30;
 const LINK_ROLE_ENUM: &str = "workitem-link-role";
 
 impl Guide {
-    pub const ALL: [Self; 7] = [
+    pub const ALL: [Self; 8] = [
         Self::Overview,
         Self::Queries,
         Self::WorkItems,
@@ -43,6 +45,7 @@ impl Guide {
         Self::Tests,
         Self::Plans,
         Self::Wiki,
+        Self::Scripts,
     ];
 
     /// The area name: `overview`, `queries`, `work-items`, ...
@@ -55,6 +58,7 @@ impl Guide {
             Self::Tests => "tests",
             Self::Plans => "plans",
             Self::Wiki => "wiki",
+            Self::Scripts => "scripts",
         }
     }
 
@@ -76,6 +80,9 @@ impl Guide {
             Self::Tests => "Test management: test runs, records, steps, templates, attachments",
             Self::Plans => "Plans: templates, plan items, statistics",
             Self::Wiki => "Wiki pages: spaces, pages, searches",
+            Self::Scripts => {
+                "Python scripts (polarion_script): the polarion modules, call and try_call, errors, limits"
+            }
         }
     }
 
@@ -89,6 +96,7 @@ impl Guide {
             Self::Tests => include_str!("../guides/tests.md"),
             Self::Plans => include_str!("../guides/plans.md"),
             Self::Wiki => include_str!("../guides/wiki.md"),
+            Self::Scripts => include_str!("../guides/scripts.md"),
         }
     }
 
@@ -98,7 +106,8 @@ impl Guide {
     }
 
     /// The guide of a command area: `items` → work items, `documents`, `tests`, `plans` and
-    /// `wiki` by name, every other area → the overview. `queries` is no command area.
+    /// `wiki` by name, every other area → the overview. `queries` and `scripts` are no command
+    /// areas.
     pub fn of_area(area: &str) -> Self {
         match area {
             "items" => Self::WorkItems,
@@ -290,6 +299,7 @@ mod tests {
         // Every command area has a guide, and none is `queries`.
         for (area, _) in polarion_commands::AREAS {
             assert_ne!(Guide::of_area(area), Guide::Queries, "{area}");
+            assert_ne!(Guide::of_area(area), Guide::Scripts, "{area}");
         }
     }
 

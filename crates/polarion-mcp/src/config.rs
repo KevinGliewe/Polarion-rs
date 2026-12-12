@@ -1,7 +1,8 @@
 //! Which tools the server offers: the optional config file (`--config`, `POLARION_MCP_CONFIG`)
 //! and `POLARION_MCP_TOOLS`, resolved against the command catalog; which commands need their
 //! area's guide first (`require_guides`, `POLARION_MCP_REQUIRE_GUIDES`); and the renderer file
-//! the file names (`renderers`), unless `POLARION_RENDERERS` (or `--renderers`) names one.
+//! the file names (`renderers`), unless `POLARION_RENDERERS` (or `--renderers`) names one; and
+//! whether `polarion_script` is offered, with its limits (`[scripts]`, `POLARION_MCP_SCRIPTS`).
 //!
 //! Selectors name commands (`items.delete`, `items.*`, `*.delete`) or tools (`get_work_item`,
 //! `items_add_hyperlink`, `polarion_call`); `*` is a wildcard, `default` is the curated set and
@@ -10,8 +11,10 @@
 
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use polarion_commands::{Entry, catalog, find, split_list};
+use polarion_script::Limits;
 use serde::Deserialize;
 
 /// Everyday reads as dedicated tools, by area: (tool name, command).
@@ -136,6 +139,75 @@ struct File {
     require_guides: Option<RequireGuides>,
     /// The renderer file; relative to the config file's folder.
     renderers: Option<PathBuf>,
+    /// `polarion_script` and its limits.
+    scripts: Option<ScriptsFile>,
+}
+
+/// The config file's `[scripts]` table: whether `polarion_script` is offered, and its limits.
+#[derive(Debug, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ScriptsFile {
+    enabled: Option<bool>,
+    /// Seconds a script may take in all (waiting for commands included).
+    timeout: Option<u64>,
+    /// Seconds of interpreter time.
+    interpreter_time: Option<u64>,
+    max_calls: Option<u32>,
+    max_writes: Option<u32>,
+    /// Memory, in MiB.
+    max_memory: Option<usize>,
+    /// Bytes a script may print.
+    max_print: Option<usize>,
+    /// Bytes of a script's result.
+    max_result: Option<usize>,
+    /// Bytes of a script's source.
+    max_source: Option<usize>,
+    type_check: Option<bool>,
+}
+
+impl ScriptsFile {
+    /// The limits: [`Limits::mcp`] with what the table sets.
+    fn limits(&self) -> Result<Limits, String> {
+        let mut limits = Limits::mcp();
+        let positive = |key: &str, value: u64| {
+            if value == 0 {
+                Err(format!("`scripts.{key}` must be more than 0"))
+            } else {
+                Ok(value)
+            }
+        };
+        if let Some(secs) = self.timeout {
+            limits.wall_clock = Some(Duration::from_secs(positive("timeout", secs)?));
+        }
+        if let Some(secs) = self.interpreter_time {
+            limits.interpreter_time = Duration::from_secs(positive("interpreter_time", secs)?);
+        }
+        if let Some(n) = self.max_calls {
+            limits.max_calls = positive("max_calls", n.into())? as u32;
+        }
+        if let Some(n) = self.max_writes {
+            limits.max_writes = n;
+        }
+        if let Some(mib) = self.max_memory {
+            let mib = positive("max_memory", mib as u64)? as usize;
+            limits.max_memory = mib
+                .checked_mul(1 << 20)
+                .ok_or("`scripts.max_memory` is too large")?;
+        }
+        if let Some(n) = self.max_print {
+            limits.max_print = Some(n);
+        }
+        if let Some(n) = self.max_result {
+            limits.max_result = positive("max_result", n as u64)? as usize;
+        }
+        if let Some(n) = self.max_source {
+            limits.max_source = positive("max_source", n as u64)? as usize;
+        }
+        if let Some(check) = self.type_check {
+            limits.type_check = check;
+        }
+        Ok(limits)
+    }
 }
 
 #[derive(Debug, Deserialize)]
@@ -172,6 +244,11 @@ pub struct Selection {
     /// The config file's renderer file (`renderers`), a relative path resolved against the config
     /// file's folder. `POLARION_RENDERERS` and `--renderers` win over it.
     pub renderers: Option<PathBuf>,
+    /// Whether `polarion_script` is offered (`[scripts] enabled`, `POLARION_MCP_SCRIPTS`); over
+    /// stdio only.
+    pub scripts: bool,
+    /// The limits of a script (`[scripts]`).
+    pub script_limits: Limits,
 }
 
 impl Default for Selection {
@@ -187,10 +264,23 @@ impl Selection {
     /// file's `tools`) and `guides_env` (`POLARION_MCP_REQUIRE_GUIDES`, which replaces the file's
     /// `require_guides`). `writes`: whether writes are enabled (`Config::writes_enabled`); without,
     /// the curated writes are not listed.
+    #[cfg(test)]
     pub fn load(
         path: Option<&Path>,
         tools_env: Option<&str>,
         guides_env: Option<&str>,
+        writes: bool,
+    ) -> Result<Self, String> {
+        Self::load_with_scripts(path, tools_env, guides_env, None, writes)
+    }
+
+    /// [`Self::load`], with `scripts_env` (`POLARION_MCP_SCRIPTS`, a yes or no that replaces the
+    /// file's `[scripts] enabled`).
+    pub fn load_with_scripts(
+        path: Option<&Path>,
+        tools_env: Option<&str>,
+        guides_env: Option<&str>,
+        scripts_env: Option<&str>,
         writes: bool,
     ) -> Result<Self, String> {
         let file = match path {
@@ -264,6 +354,12 @@ impl Selection {
             }
             (renderers, _) => renderers,
         };
+        let scripts = file.scripts.unwrap_or_default();
+        selection.script_limits = scripts.limits().map_err(|e| in_file("scripts", e))?;
+        selection.scripts = match scripts_env {
+            Some(value) => flag(value).map_err(|e| format!("POLARION_MCP_SCRIPTS: {e}"))?,
+            None => scripts.enabled.unwrap_or(false),
+        };
         Ok(selection)
     }
 
@@ -318,6 +414,8 @@ impl Selection {
             output_schemas,
             require_guides: RequireGuides::default(),
             renderers: None,
+            scripts: false,
+            script_limits: Limits::mcp(),
         }
     }
 
@@ -334,6 +432,15 @@ impl Selection {
     /// Whether the generic tool `name` is listed.
     pub fn lists(&self, name: &str) -> bool {
         self.generic.contains(&name)
+    }
+}
+
+/// A yes or no from the environment: anything else is an error, not a silent "off".
+fn flag(value: &str) -> Result<bool, String> {
+    match value.trim().to_ascii_lowercase().as_str() {
+        "0" | "false" | "no" | "off" | "n" | "f" => Ok(false),
+        "1" | "true" | "yes" | "on" | "y" | "t" => Ok(true),
+        _ => Err("expected 1, true, yes or on (or 0, false, no, off)".to_owned()),
     }
 }
 
@@ -453,11 +560,12 @@ mod tests {
 
     /// The selection the config file `toml` makes, with `writes` enabled or not.
     fn selection_with(toml: &str, writes: bool) -> Result<Selection, String> {
+        // One file per call: tests run in parallel, several with the same text.
+        static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
         let path = std::env::temp_dir().join(format!(
-            "polarion-mcp-config-{}-{writes}-{:x}.toml",
+            "polarion-mcp-config-{}-{writes}-{}.toml",
             std::process::id(),
-            toml.bytes()
-                .fold(0u64, |h, b| h.wrapping_mul(31).wrapping_add(b.into()))
+            NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
         ));
         std::fs::write(&path, toml).unwrap();
         let result = Selection::load(Some(&path), None, None, writes);
@@ -784,6 +892,35 @@ require_guides = \"all\"",
         );
         let env = Selection::load(None, Some("default,itmes.*"), None, false).unwrap_err();
         assert!(env.starts_with("POLARION_MCP_TOOLS: `itmes.*`"), "{env}");
+    }
+
+    #[test]
+    fn scripts_are_opt_in_with_limits() {
+        let off = selection("").unwrap();
+        assert!(!off.scripts);
+        assert_eq!(off.script_limits, Limits::mcp());
+        let on = selection(
+            "[scripts]\nenabled = true\ntimeout = 30\nmax_writes = 0\nmax_memory = 64\ntype_check = false",
+        )
+        .unwrap();
+        assert!(on.scripts);
+        assert_eq!(on.script_limits.wall_clock, Some(Duration::from_secs(30)));
+        assert_eq!(on.script_limits.max_writes, 0);
+        assert_eq!(on.script_limits.max_memory, 64 << 20);
+        assert!(!on.script_limits.type_check);
+        // Limits without `enabled`: still off, until the environment says so.
+        assert!(!selection("[scripts]\ntimeout = 30").unwrap().scripts);
+        let env = |value: &str| Selection::load_with_scripts(None, None, None, Some(value), false);
+        assert!(env("1").unwrap().scripts);
+        assert!(!env("off").unwrap().scripts);
+        assert!(
+            env("maybe")
+                .unwrap_err()
+                .starts_with("POLARION_MCP_SCRIPTS")
+        );
+        let error = |toml: &str| selection(toml).unwrap_err();
+        assert!(error("[scripts]\ntimeout = 0").contains("`scripts.timeout` must be more than 0"));
+        assert!(error("[scripts]\nenable = true").contains("unknown field"));
     }
 
     #[test]

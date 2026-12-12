@@ -2,6 +2,7 @@
 //! catalog.
 
 use std::borrow::Cow;
+use std::path::PathBuf;
 use std::sync::Arc;
 
 use polarion::Polarion;
@@ -9,6 +10,7 @@ use polarion_commands::{
     AREAS, CommandError, Config, Context, Entry, LocalFiles, MarkdownSettings, RendererSettings,
     View, WriteTarget, catalog, find,
 };
+use polarion_script::{Host, Limits, Script, ScriptError, run_script};
 use rmcp::model::{
     CallToolRequestParams, CallToolResponse, CallToolResult, ContentBlock, Implementation,
     ListResourcesResult, ListToolsResult, PaginatedRequestParams, ReadResourceRequestParams,
@@ -19,6 +21,7 @@ use rmcp::service::RequestContext;
 use rmcp::{ErrorData as McpError, RoleServer, ServerHandler};
 use serde_json::{Map, Value, json};
 use tokio::runtime::RuntimeFlavor;
+use tokio::sync::Semaphore;
 
 use crate::config::{self, RequireGuides, Selection};
 use crate::files::{self, Exchange};
@@ -149,7 +152,13 @@ enum ToolKind {
     ListCommands,
     Describe,
     Call,
+    Script,
 }
+
+/// The name of the script tool.
+const SCRIPT_TOOL: &str = "polarion_script";
+/// Scripts that run at once; more wait.
+const SCRIPT_SLOTS: usize = 2;
 
 /// The media type of the guides.
 const MARKDOWN_TYPE: &str = "text/markdown";
@@ -217,11 +226,11 @@ fn output_schema(command: &Entry) -> Option<(Value, bool)> {
 }
 
 /// One of the tools that reach every command (`config::GENERIC`).
-fn generic_tool(name: &str) -> Registered {
+fn generic_tool(name: &str, guides: &[Guide]) -> Registered {
     match name {
         "polarion_guide" => {
-            let areas: Vec<&str> = Guide::ALL.iter().map(|g| g.name()).collect();
-            let about: Vec<String> = Guide::ALL
+            let areas: Vec<&str> = guides.iter().map(|g| g.name()).collect();
+            let about: Vec<String> = guides
                 .iter()
                 .map(|g| format!("`{}`: {}", g.name(), g.about()))
                 .collect();
@@ -290,6 +299,65 @@ fn generic_tool(name: &str) -> Registered {
     }
 }
 
+/// `polarion_script`.
+fn script_tool(limits: &Limits) -> Registered {
+    let wall_clock = limits
+        .wall_clock
+        .map_or(String::new(), |d| format!(", {} s in all", d.as_secs()));
+    tool(
+        SCRIPT_TOOL.into(),
+        format!(
+            "Run a Python script (Monty, a Python subset) that calls the commands of this              server's tools: `from polarion import items; items.get(\"P-1\")`, or              `call(\"items.get\", {{\"item\": \"P-1\"}})` / `try_call(...)`. The value of the              last expression is the result; print() output is returned too. No files,              environment or network. Type-checked before it runs. Read polarion_guide              {{\"area\": \"scripts\"}} first. Limits: {} s of interpreter time{wall_clock},              {} calls, {} writes; a failed script keeps the writes it made.",
+            limits.interpreter_time.as_secs(),
+            limits.max_calls,
+            limits.max_writes,
+        ),
+        json!({
+            "type": "object",
+            "properties": {
+                "source": {"type": "string", "description": "The script"},
+                "inputs": {"type": "object", "description": "Globals the script can read, by name, e.g. {\"ids\": [\"P-1\"]}"}
+            },
+            "required": ["source"],
+            "additionalProperties": false
+        }),
+        false,
+        ToolKind::Script,
+    )
+}
+
+/// `polarion_script`'s settings, when it is offered.
+struct Scripts {
+    /// The program the workers run (`polarion script-worker`).
+    worker: PathBuf,
+    limits: Limits,
+    /// The commands scripts may call: those with a tool of their own, not disabled, not of the
+    /// `session` area.
+    commands: Vec<String>,
+    slots: Semaphore,
+}
+
+/// Runs a script's calls as `polarion_call` runs commands: refused when disabled or not among
+/// [`Scripts::commands`], then admitted ([`PolarionMcp::admit`]) and run.
+struct ScriptHost<'a> {
+    server: &'a PolarionMcp,
+    commands: &'a [String],
+}
+
+impl Host for ScriptHost<'_> {
+    async fn call(&self, command: &str, args: Value) -> Result<Value, CommandError> {
+        let entry = self.server.command(command)?;
+        if !self.commands.iter().any(|c| c == command) {
+            return Err(CommandError {
+                code: "notAllowed",
+                message: format!(
+                    "`{command}` has no tool on this server, so scripts cannot call it"
+                ),
+            });
+        }
+        self.server.invoke(entry, args).await
+    }
+}
 struct Shared {
     tools: Vec<Registered>,
     selection: Selection,
@@ -308,6 +376,8 @@ struct Shared {
     renderers: RendererSettings,
     /// The guides read by `polarion_guide` in this process (all clients over HTTP).
     read: guides::Read,
+    /// `polarion_script`, when it is offered (opted in, stdio, a worker program known).
+    scripts: Option<Scripts>,
 }
 
 /// The tool set and the Polarion client; clones share both (one per HTTP request, all alike).
@@ -335,7 +405,27 @@ impl PolarionMcp {
         exchange: Option<Exchange>,
         markdown: MarkdownSettings,
         renderers: RendererSettings,
+        script_worker: Option<PathBuf>,
     ) -> Self {
+        // Scripts need a worker process each and run their calls in this server's session:
+        // over stdio only.
+        let scripts = script_worker
+            .filter(|_| selection.scripts && transport == Transport::Stdio)
+            .map(|worker| Scripts {
+                worker,
+                limits: selection.script_limits.clone(),
+                commands: selection
+                    .tools
+                    .iter()
+                    .filter(|c| c.area != "session")
+                    .map(|c| c.full_name())
+                    .collect(),
+                slots: Semaphore::new(SCRIPT_SLOTS),
+            });
+        let guides: Vec<Guide> = Guide::ALL
+            .into_iter()
+            .filter(|g| *g != Guide::Scripts || scripts.is_some())
+            .collect();
         let available = |c: &&&Entry| {
             transport == Transport::Stdio || !SESSION_BOUND.contains(&c.full_name().as_str())
         };
@@ -351,7 +441,8 @@ impl PolarionMcp {
         let tools = curated
             .iter()
             .map(command_tool)
-            .chain(selection.generic.iter().map(|g| generic_tool(g)))
+            .chain(selection.generic.iter().map(|g| generic_tool(g, &guides)))
+            .chain(scripts.as_ref().map(|s| script_tool(&s.limits)))
             .chain(others.iter().map(command_tool))
             .collect();
         // Targets that do not resolve leave the client unusable (`connect` fails): nothing is
@@ -370,7 +461,15 @@ impl PolarionMcp {
             markdown,
             renderers,
             read: guides::Read::default(),
+            scripts,
         }))
+    }
+
+    /// The guides of this server: `scripts` only where scripts are offered.
+    fn guides(&self) -> impl Iterator<Item = Guide> + '_ {
+        Guide::ALL
+            .into_iter()
+            .filter(|g| *g != Guide::Scripts || self.0.scripts.is_some())
     }
 
     /// A command by name for the generic tools: unknown and switched-off commands are errors.
@@ -523,8 +622,15 @@ impl PolarionMcp {
             ),
             None => String::new(),
         };
+        let scripts = match &self.0.scripts {
+            Some(_) => format!(
+                "`{SCRIPT_TOOL}` runs a Python script that calls the commands of the tools here \
+                 (many reads and writes in one call); read `polarion_guide(scripts)` first. "
+            ),
+            None => String::new(),
+        };
         format!(
-            "Access to a Siemens Polarion ALM server. {}{}{INSTRUCTIONS}{}{writes}{}{project}{shared}{files}",
+            "Access to a Siemens Polarion ALM server. {}{}{scripts}{INSTRUCTIONS}{}{writes}{}{project}{shared}{files}",
             self.guide_instructions(),
             self.generic_instructions(),
             self.markdown_instructions(),
@@ -685,10 +791,7 @@ impl PolarionMcp {
         if !self.0.selection.lists("polarion_guide") {
             return String::new();
         }
-        let areas: Vec<String> = Guide::ALL
-            .iter()
-            .map(|g| format!("`{}`", g.name()))
-            .collect();
+        let areas: Vec<String> = self.guides().map(|g| format!("`{}`", g.name())).collect();
         let areas = areas.join(", ");
         let refused = match self.0.selection.require_guides {
             RequireGuides::All => Some("every command of an area is"),
@@ -777,14 +880,35 @@ impl PolarionMcp {
         Ok(serde_json::to_value(&output).expect("results serialize"))
     }
 
+    /// Admit and run a command with the exchange arguments resolved: its result, and the
+    /// `save_as` name it was given.
+    async fn admitted(
+        &self,
+        command: &Entry,
+        arguments: Value,
+    ) -> Result<(Value, Option<String>), CommandError> {
+        self.admit(command)?;
+        let (arguments, save_as) = files::prepare(command, arguments, self.0.exchange.as_ref())?;
+        let value = self.run(command, arguments).await?;
+        Ok((value, save_as))
+    }
+
+    /// Run a command for a script: its result as JSON; file content saved to the exchange folder
+    /// with `save_as` (`{"savedTo", "size"}`), otherwise `{"size", "base64"}`.
+    async fn invoke(&self, command: &Entry, arguments: Value) -> Result<Value, CommandError> {
+        let (value, save_as) = self.admitted(command, arguments).await?;
+        match (save_as, self.0.exchange.as_ref()) {
+            (Some(name), Some(exchange)) => files::save(&value, &name, exchange),
+            _ => Ok(value),
+        }
+    }
+
     /// Run a command for the agent: exchange arguments in, byte results as image/text blocks.
     /// `structured`: also return the result as structured content (tools with an output schema).
     async fn execute(&self, command: &Entry, arguments: Value, structured: bool) -> CallToolResult {
         let exchange = self.0.exchange.as_ref();
         let outcome = async {
-            self.admit(command)?;
-            let (arguments, save_as) = files::prepare(command, arguments, exchange)?;
-            let value = self.run(command, arguments).await?;
+            let (value, save_as) = self.admitted(command, arguments).await?;
             if matches!(command.view, View::Bytes) {
                 return Ok((files::present(&value, save_as.as_deref(), exchange)?, None));
             }
@@ -821,8 +945,9 @@ impl PolarionMcp {
             .get("area")
             .and_then(Value::as_str)
             .unwrap_or_default();
-        let guide = Guide::parse(area).ok_or_else(|| {
-            let names: Vec<&str> = Guide::ALL.iter().map(|g| g.name()).collect();
+        let guide = Guide::parse(area).filter(|g| self.guides().any(|known| known == *g));
+        let guide = guide.ok_or_else(|| {
+            let names: Vec<&str> = self.guides().map(|g| g.name()).collect();
             CommandError::invalid(format!(
                 "unknown area `{area}`: one of {}",
                 names.join(", ")
@@ -837,6 +962,114 @@ impl PolarionMcp {
         let project = project.or(self.0.config.project.as_deref());
         let section = guides::project_section(self.0.polarion.as_ref(), project, guide).await;
         Ok(format!("{}{section}", guide.text().trim_end()))
+    }
+
+    /// `polarion_script`: run the script in a worker, its calls through [`ScriptHost`]; ends
+    /// early when `cancel` completes (the client cancelled the request).
+    async fn script(
+        &self,
+        arguments: Value,
+        cancel: impl std::future::Future<Output = ()>,
+    ) -> CallToolResult {
+        let Some(scripts) = &self.0.scripts else {
+            return error_result(&CommandError::invalid("scripts are not offered here"));
+        };
+        let mut arguments = match arguments {
+            Value::Object(map) => map,
+            Value::Null => Map::new(),
+            _ => return error_result(&CommandError::invalid("the arguments must be an object")),
+        };
+        if let Some(unknown) = arguments
+            .keys()
+            .find(|k| !["source", "inputs"].contains(&k.as_str()))
+        {
+            return error_result(&CommandError::invalid(format!(
+                "unknown argument `{unknown}`"
+            )));
+        }
+        let Some(Value::String(source)) = arguments.remove("source") else {
+            return error_result(&CommandError::invalid("`source` must be a string"));
+        };
+        let inputs = match arguments.remove("inputs") {
+            None | Some(Value::Null) => Map::new(),
+            Some(Value::Object(inputs)) => inputs,
+            Some(_) => return error_result(&CommandError::invalid("`inputs` must be an object")),
+        };
+        if self.0.selection.require_guides != RequireGuides::None
+            && !self.0.read.has(Guide::Scripts)
+        {
+            return error_result(&CommandError {
+                code: "guideRequired",
+                message: format!(
+                    "`{SCRIPT_TOOL}` needs the scripts guide first: call polarion_guide with \
+                     {{\"area\": \"scripts\"}}, then repeat this call (nothing was run)"
+                ),
+            });
+        }
+        let Ok(_slot) = scripts.slots.acquire().await else {
+            return error_result(&CommandError::invalid("scripts are not offered here"));
+        };
+        let script = Script {
+            worker: &scripts.worker,
+            source: &source,
+            name: "script.py",
+            inputs,
+            commands: Some(scripts.commands.clone()),
+            limits: &scripts.limits,
+        };
+        let host = ScriptHost {
+            server: self,
+            commands: &scripts.commands,
+        };
+        let mut printed = String::new();
+        let mut print = |text: &str| printed.push_str(text);
+        let outcome = run_script(script, &host, &mut print, cancel).await;
+        let writes: Vec<&str> = outcome
+            .calls
+            .iter()
+            .filter(|c| c.ok && find(&c.command).is_some_and(|e| e.write))
+            .map(|c| c.command.as_str())
+            .collect();
+        let mut report = Map::new();
+        if let Some(result) = &outcome.result {
+            report.insert("result".into(), result.clone());
+        }
+        if !printed.is_empty() {
+            report.insert("printed".into(), Value::String(printed));
+        }
+        report.insert("calls".into(), json!(outcome.calls.len()));
+        if !writes.is_empty() {
+            report.insert("writes".into(), json!(writes));
+        }
+        let Some(error) = outcome.error else {
+            return CallToolResult::success(vec![ContentBlock::text(
+                Value::Object(report).to_string(),
+            )]);
+        };
+        let failed: Vec<&polarion_script::CallRecord> =
+            outcome.calls.iter().filter(|c| !c.ok).collect();
+        if !failed.is_empty() {
+            report.insert("failedCalls".into(), json!(failed));
+        }
+        match &error {
+            ScriptError::Failed {
+                command_error: Some(failure),
+                ..
+            } => {
+                report.insert(
+                    "commandError".into(),
+                    json!({"code": failure.code, "message": failure.message}),
+                );
+            }
+            ScriptError::Limit { limit, .. } => {
+                report.insert("limit".into(), json!(limit));
+            }
+            _ => {}
+        }
+        CallToolResult::error(vec![
+            ContentBlock::text(format!("error ({}): {error}", error.code())),
+            ContentBlock::text(Value::Object(report).to_string()),
+        ])
     }
 
     /// End the Polarion session.
@@ -879,8 +1112,7 @@ impl ServerHandler for PolarionMcp {
         _context: RequestContext<RoleServer>,
     ) -> Result<ListResourcesResult, McpError> {
         Ok(ListResourcesResult::with_all_items(
-            Guide::ALL
-                .iter()
+            self.guides()
                 .map(|g| {
                     Resource::new(g.uri(), g.name())
                         .with_title(format!("Polarion guide: {}", g.name()))
@@ -901,6 +1133,7 @@ impl ServerHandler for PolarionMcp {
             .uri
             .strip_prefix(guides::URI_PREFIX)
             .and_then(Guide::parse)
+            .filter(|g| self.guides().any(|known| known == *g))
             .ok_or_else(|| {
                 McpError::resource_not_found(format!("unknown resource `{}`", request.uri), None)
             })?;
@@ -921,7 +1154,7 @@ impl ServerHandler for PolarionMcp {
     async fn call_tool(
         &self,
         request: CallToolRequestParams,
-        _context: RequestContext<RoleServer>,
+        context: RequestContext<RoleServer>,
     ) -> Result<CallToolResponse, McpError> {
         let entry = self
             .0
@@ -939,6 +1172,11 @@ impl ServerHandler for PolarionMcp {
                     Err(e) => error_result(&e),
                 }
                 .into());
+            }
+            ToolKind::Script => {
+                let cancelled = context.ct.clone();
+                let cancel = async move { cancelled.cancelled().await };
+                return Ok(self.script(arguments, cancel).await.into());
             }
             ToolKind::Command(c) => {
                 let structured = self.0.selection.output_schemas;
