@@ -58,7 +58,7 @@ optional:
                                        is \"none\"); at most 2 at once. Limits (defaults):
   timeout = 300                          seconds in all
   interpreter_time = 10                  seconds of interpreter time
-  max_calls = 1000, max_writes = 50      command calls, write calls
+  max_calls = 1000, max_writes = 50      calls (imports and sleeps count too), write calls
   max_memory = 256                       MiB
   max_print = 1048576, max_result = 1048576, max_source = 100000   bytes
   type_check = false                     run without the type check

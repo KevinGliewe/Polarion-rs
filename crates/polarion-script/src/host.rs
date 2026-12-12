@@ -4,6 +4,7 @@
 use std::collections::BTreeMap;
 use std::future::Future;
 use std::path::Path;
+use std::pin::Pin;
 use std::process::Stdio;
 use std::time::Duration;
 
@@ -126,7 +127,7 @@ pub struct ScriptOutcome {
 }
 
 /// Run a script in a worker. `print` gets its `print()` output as it comes; `cancel` ends the
-/// run when it completes (a call that is running finishes first).
+/// run when it completes (a call that is running finishes first, and is in the call log).
 pub async fn run_script(
     script: Script<'_>,
     host: &impl Host,
@@ -235,18 +236,26 @@ impl Parent<'_> {
             max_sleep_ms: limits.max_sleep.as_millis() as u64,
             max_calls: limits.max_calls,
         });
+        // Waiting for the worker (reading and writing) ends at the deadline and at a cancel; a
+        // call that runs is never cut off: it finishes and is logged, the cancel is seen after it.
+        let mut cancel = std::pin::pin!(cancel);
         let outcome = async {
-            write_frame_async(&mut stdin, &start)
-                .await
-                .map_err(|e| crashed(format!("the script worker did not take the script: {e}")))?;
+            bounded(
+                deadline,
+                limits,
+                cancel.as_mut(),
+                write_frame_async(&mut stdin, &start),
+            )
+            .await?
+            .map_err(|e| crashed(format!("the script worker did not take the script: {e}")))?;
             loop {
-                let frame = read_frame_async::<FromWorker>(&mut stdout);
-                let frame = match deadline {
-                    Some(deadline) => tokio::time::timeout_at(deadline, frame)
-                        .await
-                        .map_err(|_| wall_clock(limits))?,
-                    None => frame.await,
-                };
+                let frame = bounded(
+                    deadline,
+                    limits,
+                    cancel.as_mut(),
+                    read_frame_async::<FromWorker>(&mut stdout),
+                )
+                .await?;
                 let frame = match frame {
                     Ok(Some(frame)) => frame,
                     Ok(None) => return Err(Ended::Early),
@@ -256,21 +265,27 @@ impl Parent<'_> {
                     FromWorker::Print { text } => self.print(&text, print)?,
                     FromWorker::Call { id, command, args } => {
                         let outcome = self.call(host, command, args).await?;
+                        if is_ready(cancel.as_mut()) {
+                            return Err(Ended::Error(ScriptError::Cancelled));
+                        }
                         if deadline.is_some_and(|d| Instant::now() >= d) {
                             return Err(wall_clock(limits));
                         }
-                        write_frame_async(&mut stdin, &ToWorker::Reply { id, outcome })
-                            .await
-                            .map_err(|_| Ended::Early)?;
+                        let reply = ToWorker::Reply { id, outcome };
+                        bounded(
+                            deadline,
+                            limits,
+                            cancel.as_mut(),
+                            write_frame_async(&mut stdin, &reply),
+                        )
+                        .await?
+                        .map_err(|_| Ended::Early)?;
                     }
                     FromWorker::Done(end) => return self.end(end).map_err(Ended::Error),
                 }
             }
         };
-        let ended = tokio::select! {
-            ended = outcome => ended,
-            () = cancel => Err(Ended::Error(ScriptError::Cancelled)),
-        };
+        let ended = outcome.await;
         let result = match ended {
             Ok(result) => {
                 let _ = tokio::time::timeout(GRACE, child.wait()).await;
@@ -465,6 +480,33 @@ impl From<ScriptError> for Ended {
     fn from(error: ScriptError) -> Self {
         Ended::Error(error)
     }
+}
+
+/// `work`, ended by the deadline (the wall-clock limit) or by `cancel`.
+async fn bounded<T>(
+    deadline: Option<Instant>,
+    limits: &Limits,
+    cancel: Pin<&mut impl Future<Output = ()>>,
+    work: impl Future<Output = T>,
+) -> Result<T, Ended> {
+    let timed = async {
+        match deadline {
+            Some(deadline) => tokio::time::timeout_at(deadline, work)
+                .await
+                .map_err(|_| wall_clock(limits)),
+            None => Ok(work.await),
+        }
+    };
+    tokio::select! {
+        result = timed => result,
+        () = cancel => Err(Ended::Error(ScriptError::Cancelled)),
+    }
+}
+
+/// Whether `future` has completed, polled once without waiting. Not polled again after it has.
+fn is_ready(future: Pin<&mut impl Future<Output = ()>>) -> bool {
+    let mut cx = std::task::Context::from_waker(std::task::Waker::noop());
+    future.poll(&mut cx).is_ready()
 }
 
 /// Kill a worker and what it started, and wait for it to end.

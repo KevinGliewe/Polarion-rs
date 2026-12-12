@@ -300,14 +300,25 @@ fn generic_tool(name: &str, guides: &[Guide]) -> Registered {
 }
 
 /// `polarion_script`.
-fn script_tool(limits: &Limits) -> Registered {
+fn script_tool(limits: &Limits, guide: bool) -> Registered {
     let wall_clock = limits
         .wall_clock
         .map_or(String::new(), |d| format!(", {} s in all", d.as_secs()));
+    let guide = if guide {
+        " Read polarion_guide {\"area\": \"scripts\"} first."
+    } else {
+        ""
+    };
     tool(
         SCRIPT_TOOL.into(),
         format!(
-            "Run a Python script (Monty, a Python subset) that calls the commands of this              server's tools: `from polarion import items; items.get(\"P-1\")`, or              `call(\"items.get\", {{\"item\": \"P-1\"}})` / `try_call(...)`. The value of the              last expression is the result; print() output is returned too. No files,              environment or network. Type-checked before it runs. Read polarion_guide              {{\"area\": \"scripts\"}} first. Limits: {} s of interpreter time{wall_clock},              {} calls, {} writes; a failed script keeps the writes it made.",
+            "Run a Python script (Monty, a Python subset) that calls the commands of this \
+             server's tools: `from polarion import items; items.get(\"P-1\")`, or \
+             `call(\"items.get\", {{\"item\": \"P-1\"}})` / `try_call(...)`. The value of the \
+             last expression is the result; print() output is returned too. No files, \
+             environment or network. Type-checked before it runs.{guide} Limits: {} s of \
+             interpreter time{wall_clock}, {} calls (imports and sleeps count), {} writes; a \
+             failed script keeps the writes it made.",
             limits.interpreter_time.as_secs(),
             limits.max_calls,
             limits.max_writes,
@@ -442,7 +453,11 @@ impl PolarionMcp {
             .iter()
             .map(command_tool)
             .chain(selection.generic.iter().map(|g| generic_tool(g, &guides)))
-            .chain(scripts.as_ref().map(|s| script_tool(&s.limits)))
+            .chain(
+                scripts
+                    .as_ref()
+                    .map(|s| script_tool(&s.limits, selection.lists("polarion_guide"))),
+            )
             .chain(others.iter().map(command_tool))
             .collect();
         // Targets that do not resolve leave the client unusable (`connect` fails): nothing is
@@ -625,7 +640,12 @@ impl PolarionMcp {
         let scripts = match &self.0.scripts {
             Some(_) => format!(
                 "`{SCRIPT_TOOL}` runs a Python script that calls the commands of the tools here \
-                 (many reads and writes in one call); read `polarion_guide(scripts)` first. "
+                 (many reads and writes in one call){}. ",
+                if self.0.selection.lists("polarion_guide") {
+                    "; read `polarion_guide(scripts)` first"
+                } else {
+                    ""
+                }
             ),
             None => String::new(),
         };
