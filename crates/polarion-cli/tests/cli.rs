@@ -38,6 +38,7 @@ const VARS: &[&str] = &[
     "POLARION_MCP_ALLOWED_HOSTS",
     "POLARION_SYNTAXES",
     "POLARION_RENDERERS",
+    "POLARION_MCP_SCRIPTS",
 ];
 
 fn envelope(header: &str, body: &str) -> String {
