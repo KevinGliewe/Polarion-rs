@@ -5,11 +5,11 @@ crates.io release.
 
 ```mermaid
 flowchart LR
-    tag["git push origin v1.2.3"] --> prepare["prepare<br/>tag is semver,<br/>= every crate's version;<br/>draft release created<br/>unless one exists"]
+    tag["git push origin v1.2.3"] --> prepare["prepare<br/>tag is semver,<br/>= every crate's version;<br/>draft release created<br/>unless one exists;<br/>THIRD-PARTY-NOTICES.md attached"]
     prepare --> build["build (one job per target)<br/>cargo build --profile dist -p polarion-cli<br/>smoke test: --version, mcp --version"]
     build --> upload["gh release upload --clobber<br/>polarion-rs-TARGET + .sha256"]
     tag --> test["test<br/>the jobs of ci.yml<br/>for the tagged commit"]
-    upload --> finalize["finalize<br/>all 16 files attached;<br/>draft published,<br/>latest unless older or pre-release"]
+    upload --> finalize["finalize<br/>all 17 files attached;<br/>draft published,<br/>latest unless older or pre-release"]
     test --> finalize
     finalize --> publish["publish (environment crates-io)<br/>cargo publish per crate,<br/>dependencies first,<br/>versions on crates.io skipped"]
 ```
@@ -28,10 +28,10 @@ is created.
 
 | Job | Does | On a re-run |
 |---|---|---|
-| `prepare` | checks the tag; `gh release create --generate-notes --draft` | an existing release, draft or published, is left as it is (title, notes, assets) |
+| `prepare` | checks the tag; `gh release create --generate-notes --draft`; attaches `THIRD-PARTY-NOTICES.md` | an existing release, draft or published, is left as it is (title, notes, other assets); the notices are replaced (`--clobber`) |
 | `build` | builds `polarion` for the target, runs `--version` and `mcp --version`, uploads the executable as `polarion-rs-<target>` (`.exe` on Windows) with its SHA-256 | the target's files are replaced (`--clobber`); other assets stay |
 | `test` | the jobs of `.github/workflows/ci.yml` (checks, minimum Rust version, tests on Linux, Windows and macOS) | runs again |
-| `finalize` | checks that all 16 files are attached, then publishes the draft; it becomes the latest release unless it is a pre-release or older than the latest | a release that is published already is left as it is |
+| `finalize` | checks that all 17 files (16 binaries and checksums, the notices) are attached, then publishes the draft; it becomes the latest release unless it is a pre-release or older than the latest | a release that is published already is left as it is |
 | `publish` | `cargo publish --locked` for each crate in dependency order | crates whose version is on crates.io already are skipped |
 
 - **Nothing is public before it is complete.** The release stays a draft until every build and `test` succeeded;
@@ -42,7 +42,9 @@ is created.
 - **File names carry no version**, so `https://github.com/KevinGliewe/Polarion-rs/releases/latest/download/polarion-rs-<target>`
   is always the newest release (GitHub's "latest": never a pre-release). A draft is not "latest", so that address
   keeps serving the release before until `finalize` ran.
-- **No archives:** the executable is the download. README and licenses are in the repository.
+- **No archives:** the executable is the download. README and licenses are in the repository; the license texts the
+  binary must carry (the scripting engine's CPython modules and minicbor) are the release asset
+  `THIRD-PARTY-NOTICES.md` and are in the Docker images at `/usr/share/doc/polarion/`.
 
 Targets, each on a native runner (the TLS library `aws-lc-sys` builds C code, so nothing is cross-compiled except
 Intel macOS on Apple silicon):

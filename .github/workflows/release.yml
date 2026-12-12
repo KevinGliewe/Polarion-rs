@@ -81,6 +81,13 @@ jobs:
           [[ "$TAG" == *-* ]] && prerelease=(--prerelease)
           # A draft: `finalize` publishes it once every binary is attached.
           gh release create "$TAG" --verify-tag --title "$TAG" --generate-notes --draft "${prerelease[@]}"
+      - name: Attach the third-party notices
+        if: github.event_name == 'push'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ steps.version.outputs.tag }}
+        # The license texts the binaries must carry (scripting engine); --clobber as for the binaries.
+        run: gh release upload "$TAG" THIRD-PARTY-NOTICES.md --clobber
 
   build:
     needs: prepare
@@ -183,7 +190,7 @@ jobs:
       TAG: ${{ needs.prepare.outputs.tag }}
       VERSION: ${{ needs.prepare.outputs.version }}
     steps:
-      - name: Every binary is attached
+      - name: Every binary and the notices are attached
         run: |
           # The targets of the build matrix.
           targets="x86_64-unknown-linux-gnu x86_64-unknown-linux-musl aarch64-unknown-linux-gnu
@@ -191,6 +198,7 @@ jobs:
             x86_64-pc-windows-msvc.exe aarch64-pc-windows-msvc.exe"
           attached=$(gh release view "$TAG" --json assets --jq '.assets[].name')
           missing=""
+          echo "$attached" | grep -qxF THIRD-PARTY-NOTICES.md || missing=" THIRD-PARTY-NOTICES.md"
           for target in $targets; do
             for name in "polarion-rs-$target" "polarion-rs-$target.sha256"; do
               echo "$attached" | grep -qxF "$name" || missing="$missing $name"
@@ -241,7 +249,7 @@ jobs:
           fi
           # Dependencies first. cargo publish waits until each crate is in the index.
           for crate in polarion-commands-derive polarion-markdown polarion-soap polarion \
-                       polarion-commands polarion-mcp polarion-cli; do
+                       polarion-commands polarion-script polarion-mcp polarion-cli; do
             status=$(curl -s -o /dev/null -w '%{http_code}' \
               -A "polarion-rs release (https://github.com/${GITHUB_REPOSITORY})" \
               "https://crates.io/api/v1/crates/$crate/$VERSION")
