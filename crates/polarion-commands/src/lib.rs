@@ -28,6 +28,7 @@ mod config;
 mod error;
 mod files;
 mod output;
+pub mod process;
 mod renderers;
 mod syntaxes;
 mod values;
