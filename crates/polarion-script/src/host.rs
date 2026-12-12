@@ -15,6 +15,7 @@ use tokio::io::AsyncReadExt as _;
 use tokio::process::{Child, Command};
 use tokio::time::Instant;
 
+use crate::api::EXCLUDED_AREAS;
 use crate::limits::Limits;
 use crate::protocol::{
     CallOutcome, CommandFailure, End, FromWorker, Start, ToWorker, read_frame_async,
@@ -134,6 +135,7 @@ pub async fn run_script(
 ) -> ScriptOutcome {
     let mut run = Parent {
         limits: script.limits,
+        commands: script.commands.as_deref(),
         calls: Vec::new(),
         writes: 0,
         printed: 0,
@@ -157,6 +159,8 @@ pub async fn run_script(
 
 struct Parent<'a> {
     limits: &'a Limits,
+    /// The commands the script may call; `None`: all but [`EXCLUDED_AREAS`]'.
+    commands: Option<&'a [String]>,
     calls: Vec<CallRecord>,
     writes: u32,
     printed: usize,
@@ -352,7 +356,26 @@ impl Parent<'_> {
                 format!("the script made more than {} calls", limits.max_calls),
             )));
         }
-        let write = polarion_commands::find(&command).is_some_and(|e| e.write);
+        // The worker offers only these commands, but what it sends is not trusted.
+        let entry = polarion_commands::find(&command).filter(|e| {
+            !EXCLUDED_AREAS.contains(&e.area)
+                && self
+                    .commands
+                    .is_none_or(|c| c.iter().any(|n| *n == command))
+        });
+        let Some(entry) = entry else {
+            let outcome = CallOutcome::Err {
+                code: "notAllowed".into(),
+                message: format!("{command} is not a command scripts may call here"),
+            };
+            self.calls.push(CallRecord {
+                command,
+                ok: false,
+                code: Some("notAllowed".into()),
+            });
+            return Ok(outcome);
+        };
+        let write = entry.write;
         if write {
             if self.writes >= limits.max_writes {
                 return Err(Ended::Error(limit(
