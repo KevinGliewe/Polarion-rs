@@ -1,7 +1,9 @@
 # Front ends (`polarion-cli`, `polarion-mcp`)
 
 There is one binary, `polarion` (crate `polarion-cli`). Its commands are the command line; its command `mcp` runs
-the MCP server, which is the library crate `polarion-mcp`. Both front ends are thin. They turn their input into an
+the MCP server, which is the library crate `polarion-mcp`. Its command `script` and the server's tool
+`polarion_script` run Python scripts that call the commands, in workers that are this binary again
+(`polarion script-worker`, dispatched in `main` before anything else): see [Scripts](scripting.md). Both front ends are thin. They turn their input into an
 `AnyCommand`, connect with the settings from the environment and the global options (`polarion_commands::Config`),
 run the command, and present the serialized result. Neither contains Polarion logic: the command tree and the tools
 come from the catalog (see [Commands](commands.md)).

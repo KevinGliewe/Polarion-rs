@@ -65,11 +65,12 @@ Keep results small: return what you need (ids, counts), not every field of every
 ```python
 from polarion import items
 
-open_tasks = items.query(query="type:task AND status:open", fields=["title", "assignee"], all=True)
-unassigned = [t["id"] for t in open_tasks if not t.get("assignees")]
-for id in unassigned[:20]:
-    items.add_assignee(id, user=owner)
-{"open": len(open_tasks), "assigned": unassigned[:20]}
+open_tasks = items.query(query="type:task AND status:open", fields=["title", "priority"], all=True)
+marked = [t["id"] for t in open_tasks if "TBD" in t.get("title", "")]
+for id in marked[:20]:
+    items.update(id, priority=priority)
+{"open": len(open_tasks), "updated": marked[:20]}
 ```
 
-with `inputs` `{"owner": "jdoe"}`.
+with `inputs` `{"priority": "high"}`. `items.update` is the command of `update_work_item`: writes need its area's
+guide (`work-items`) too.

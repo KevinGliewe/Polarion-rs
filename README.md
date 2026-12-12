@@ -30,6 +30,7 @@ server for AI agents, and the libraries behind them.
     - [Markdown descriptions](#markdown-descriptions)
     - [Custom languages](#custom-languages)
     - [Diagram renderers](#diagram-renderers)
+    - [Scripts](#scripts)
     - [Output and exit codes](#output-and-exit-codes)
   - [polarion mcp (MCP server)](#polarion-mcp-mcp-server)
     - [Install](#install-1)
@@ -37,6 +38,7 @@ server for AI agents, and the libraries behind them.
     - [Tools](#tools)
     - [Guides first](#guides-first)
     - [Choosing tools](#choosing-tools)
+    - [Scripts over MCP](#scripts-over-mcp)
     - [Results and errors](#results-and-errors)
     - [Attachments](#attachments)
     - [Shared server over HTTP](#shared-server-over-http)
@@ -58,6 +60,7 @@ server for AI agents, and the libraries behind them.
 | [`polarion-mcp`](crates/polarion-mcp) | usable (writes mock-tested only) | The MCP server (stdio or Streamable HTTP) so AI agents can work with Polarion; a library that `polarion mcp` runs, without a binary of its own |
 | [`polarion`](crates/polarion) | usable (writes mock-tested only) | Convenient, JSON-serializable API over the whole SOAP API, by area, on top of `polarion-soap` |
 | [`polarion-markdown`](crates/polarion-markdown) | usable (Polarion's handling of the HTML not yet verified) | Markdown ↔ Polarion rich text (HTML) in both directions, mermaid diagrams rendered to SVG, diagrams of other languages named, sanitized and embedded; no I/O |
+| [`polarion-script`](crates/polarion-script) | new (writes mock-tested only) | Python scripts that call the commands: [Monty](https://github.com/pydantic/monty) in a worker process, the catalog as Python modules with type stubs, limits; used by `polarion script` and the MCP tool `polarion_script` |
 | [`polarion-commands`](crates/polarion-commands) | usable | Every library method as a typed command DTO (serde, JSON Schema, clap); shared by the CLI and the MCP server |
 | [`polarion-commands-derive`](crates/polarion-commands-derive) | internal | `#[cmd]`, `#[cmd_args]` and `registry!`: the code generation behind `polarion-commands` |
 | [`polarion-soap`](crates/polarion-soap) | usable | Async client for the Polarion SOAP web services, generated from the WSDLs |
@@ -392,6 +395,52 @@ not run against their tools (the tests check their keys only):
 - **Docker:** the official images do not include d2; [`examples/docker/d2/Dockerfile`](examples/docker/d2/Dockerfile)
   builds `polarion-mcp` with d2 and the d2 sample (SVG only: d2's PNG output needs a browser).
 
+### Scripts
+
+`polarion script FILE` runs a Python script that calls the commands: one script instead of many command lines,
+with loops, filters and bulk writes. It runs in [Monty](https://github.com/pydantic/monty), a Python subset written
+in Rust, in a worker process (this binary again) with no files, no environment and no network: it reaches Polarion
+only through the commands, with the connection and write settings of the command line.
+
+```python
+# open.py: the open requirements without a priority
+from polarion import items
+
+reqs = items.query(query="type:requirement AND status:open", fields=["title", "priority"], all=True)
+for r in reqs:
+    if not r.get("priority"):
+        print(r["id"], r["title"])
+len(reqs)
+```
+
+```sh
+polarion -p MP script open.py
+polarion script - < open.py                      # the script from standard input
+polarion script fix.py --input ids='["MP-1","MP-2"]' --max-writes 10
+polarion script --stubs > polarion.pyi           # the modules' types, for an editor
+```
+
+- **Calling commands:** a module per area (`from polarion import items`; `items.get("MP-1")`,
+  `items.back_links("MP-1")`): the command line's positional arguments are positional, the options keywords with `_`
+  for `-`. `call("items.get", {"item": "MP-1"})` takes a command's JSON arguments (`polarion --json commands` shows
+  them); `try_call(...)` returns `{"ok": ..., "result" | "error": ...}` instead of raising. Every command is there
+  but the `session` area's.
+- **Errors:** a command error raises: `notFound` → `LookupError`, `invalid` → `ValueError`, refusals (`readOnly`)
+  → `PermissionError`, the rest `RuntimeError`; the message starts with the code.
+- **Type check:** before it runs, the script is checked against the modules' types; a type error stops it, nothing
+  is sent. `--no-type-check` skips it.
+- **Output:** `print()` goes to standard output as it comes; the value of the last expression is printed as JSON at
+  the end (`--out FILE`: written there).
+- **Files:** commands that read or write local files (`items export-description`, `--file` of the Markdown writes)
+  may use only the folder given with `--files DIR`, and none without it.
+- **Limits:** 60 s of interpreter time, 256 MiB of memory, 10 s of `time.sleep`, and `--timeout` (600 s),
+  `--max-calls` (10,000), `--max-writes` (50). Ctrl-C stops the script.
+- **Not a transaction:** when a script fails, the writes it made stay; a note on stderr says how many there were.
+- **Exit codes:** 0; 1 for an error in the script, a type error or a limit; for an exception from a command that the
+  script did not catch, the command's code (3: not found).
+
+How it works: [docs/scripting.md](docs/scripting.md).
+
 ### Output and exit codes
 
 - **Text output** is for people: tables for lists, an indented `key: value` view for single objects, rich text with
@@ -558,6 +607,37 @@ renderers = "renderers.toml"
   file's `tools`.
 - **Mistakes stop the server** with an error: a selector that matches nothing, an unknown key, an unreadable file.
 - **Disabling is a real restriction**, not just a shorter list, so it doubles as a deny list.
+
+### Scripts over MCP
+
+The tool `polarion_script` runs a Python script that an agent sends, as [`polarion script`](#scripts) does: one
+call instead of many, for queries over many work items or bulk changes. It is opt-in, and offered over stdio only
+(not over HTTP, where all clients share one Polarion session):
+
+```toml
+[scripts]
+enabled = true          # or POLARION_MCP_SCRIPTS=1
+# The limits, with their defaults:
+timeout = 300           # seconds in all, waiting for commands included
+interpreter_time = 10   # seconds
+max_calls = 1000
+max_writes = 50
+max_memory = 256        # MiB
+max_print = 1048576     # bytes
+max_result = 1048576    # bytes
+max_source = 100000     # bytes
+type_check = true
+```
+
+- **What scripts can call:** the commands that have a tool of their own on the server (the `tools` selection),
+  not the `session` area, not disabled commands. Writes go through the write settings and the guide gate as for the
+  tools.
+- **Guide:** the agent must read `polarion_guide` `scripts` first (unless `require_guides = "none"`).
+- **Arguments:** `source`, and `inputs` (globals for the script).
+- **Result:** `{"result", "printed", "calls", "writes"}`; an error is a tool error with the code
+  (`scriptInvalid`, `scriptFailed`, `scriptLimit`, `scriptCancelled`, `scriptCrashed`), its message, and the same
+  report.
+- At most two scripts run at once; a cancelled request stops its script.
 
 ### Results and errors
 
@@ -1038,6 +1118,8 @@ The live write tier, the CLI and MCP tiers and the bootstrap (see [docs/testing.
   Polarion's view and in PDF and Word exports; reading such attachments back from a real server. The runner is
   tested with a fake renderer, and with d2 0.11.0 against wiremock on Windows only; the Graphviz and PlantUML
   samples have not been run against their tools.
+- Scripts (`polarion script`, `polarion_script`): their writes, like the commands', against wiremock only. The
+  worker's limits are tested by the test suite on every platform CI runs (Windows and macOS for `main`).
 - A commit without an answer (`CommitUncertain`), and the cleanup of a session of its own after a cancelled call
   (it finishes in a spawned task) or a runtime shutdown (the server times it out).
 
