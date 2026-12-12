@@ -111,6 +111,8 @@ pub enum FrameError {
     TooLarge(usize),
     /// Not the JSON of the expected message.
     Invalid(serde_json::Error),
+    /// A message out of order (a reply to another call, no start first, an early end).
+    Protocol(&'static str),
 }
 
 impl std::fmt::Display for FrameError {
@@ -119,6 +121,7 @@ impl std::fmt::Display for FrameError {
             FrameError::Io(e) => write!(f, "{e}"),
             FrameError::TooLarge(n) => write!(f, "a frame of {n} bytes is over {MAX_FRAME}"),
             FrameError::Invalid(e) => write!(f, "an invalid frame: {e}"),
+            FrameError::Protocol(what) => write!(f, "{what}"),
         }
     }
 }

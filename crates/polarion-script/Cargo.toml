@@ -17,6 +17,9 @@ base64.workspace = true
 polarion-commands = { workspace = true, features = ["cli"] }
 clap.workspace = true
 monty = "=1.7.0"
+# The global allocator the binary installs (`Allocator`): the worker's memory limit. `exit-code`: a
+# worker over it ends with exit code 65, which the parent reports as the memory limit.
+monty-alloc = { version = "=1.7.0", features = ["exit-code"] }
 monty-types = "=1.7.0"
 monty-type-checking = "=1.7.0"
 # monty-type-checking 1.7.0 builds only with salsa 0.28.5 (0.28.7 breaks ty_python_core and ruff_db): pinned
