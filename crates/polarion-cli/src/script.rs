@@ -29,7 +29,9 @@ impl Host for CliHost<'_> {
 
 pub fn run(globals: &Globals, config: &Config, args: ScriptArgs) -> ExitCode {
     if args.stubs {
-        print!("{}", polarion_script::stubs(&Api::new(None)));
+        // A closed pipe (`polarion script --stubs | head`) is not an error worth reporting.
+        let stubs = polarion_script::stubs(&Api::new(None));
+        let _ = std::io::stdout().lock().write_all(stubs.as_bytes());
         return ExitCode::SUCCESS;
     }
     let file = args
