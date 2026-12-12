@@ -1,6 +1,6 @@
 //! The command line: global options plus `polarion <area> <command> [args]`, the command tree
 //! generated from the command DTOs (`polarion_commands::Cli`), and the hand-written commands
-//! `commands` and `mcp`.
+//! `commands`, `mcp` and `script`.
 
 use std::ffi::OsString;
 use std::path::PathBuf;
@@ -130,6 +130,17 @@ pub enum Top {
     // `version`: `polarion mcp --version` works as `polarion --version` does.
     #[command(version, after_long_help = polarion_mcp::HELP)]
     Mcp(McpArgs),
+    /// Run a Python script that calls the commands
+    ///
+    /// The script runs in Monty (a Python subset) in a worker process with no files, no
+    /// environment and no network: it reaches Polarion only through the commands, with
+    /// `call("items.get", {"item": "X"})`, `try_call(...)` or the modules
+    /// (`from polarion import items; items.get("X")`; `--stubs` prints their types). It is
+    /// type-checked against them before it runs. Writes need the write settings, as for every
+    /// command. print() goes to standard output as it comes; the value of the last expression is
+    /// printed as JSON at the end (to FILE with --out).
+    #[command(after_long_help = SCRIPT_HELP)]
+    Script(ScriptArgs),
     #[command(flatten)]
     Run(polarion_commands::Cli),
 }
@@ -147,6 +158,41 @@ pub struct McpArgs {
     #[arg(long, value_name = "FILE")]
     pub config: Option<PathBuf>,
 }
+
+/// The options of `polarion script`.
+#[derive(Debug, Args)]
+pub struct ScriptArgs {
+    /// The script, or - for standard input
+    #[arg(value_name = "FILE", required_unless_present = "stubs")]
+    pub file: Option<PathBuf>,
+    /// A global the script can read, as NAME=JSON (repeatable), e.g. --input ids='["A-1"]'
+    #[arg(long = "input", value_name = "NAME=JSON")]
+    pub inputs: Vec<String>,
+    /// The only folder file arguments (save-as, *-file) may use; without it they are refused
+    #[arg(long, value_name = "DIR")]
+    pub files: Option<PathBuf>,
+    /// Stop the script after SECS seconds; 0: never [default: 600]
+    #[arg(long, value_name = "SECS")]
+    pub timeout: Option<u64>,
+    /// The most calls the script may make [default: 10000]
+    #[arg(long, value_name = "N")]
+    pub max_calls: Option<u32>,
+    /// The most write calls the script may make [default: 50]
+    #[arg(long, value_name = "N")]
+    pub max_writes: Option<u32>,
+    /// Run without the type check
+    #[arg(long)]
+    pub no_type_check: bool,
+    /// Print the type stubs (.pyi) of the polarion modules and exit
+    #[arg(long, conflicts_with_all = ["file", "inputs"])]
+    pub stubs: bool,
+}
+
+const SCRIPT_HELP: &str = "\
+Limits: 60 s of interpreter time, 256 MiB of memory, 10 s of sleep; --timeout, --max-calls and
+--max-writes set the others. A script is not a transaction: when it fails, the writes it made
+stay. Exit code: 0; 1 for a script error, a type error or a limit; for an exception from a
+command the script did not catch, the command's code (3: not found).";
 
 /// A boolean option's value from the environment: empty is "not set", as it is for
 /// `Config::from_env`. Anything that is not a clear yes or no is a usage error, not a silent
@@ -231,7 +277,11 @@ mod tests {
         assert_eq!(args.config, Some(PathBuf::from("tools.toml")));
         // No area of the catalog takes the name of a hand-written command.
         for entry in polarion_commands::catalog() {
-            assert!(!["mcp", "commands"].contains(&entry.area), "{}", entry.area);
+            assert!(
+                !["mcp", "commands", "script", polarion_script::WORKER_ARG].contains(&entry.area),
+                "{}",
+                entry.area
+            );
         }
     }
 

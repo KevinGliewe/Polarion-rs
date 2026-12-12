@@ -3,6 +3,7 @@
 
 mod cli;
 mod render;
+mod script;
 
 use std::io::{IsTerminal, Write};
 use std::process::ExitCode;
@@ -18,6 +19,11 @@ use serde_json::{Value, json};
 
 use crate::cli::{Opts, Top};
 
+/// Counts the bytes allocated, for the memory limit of `polarion script-worker`; not armed in
+/// any other process.
+#[global_allocator]
+static ALLOCATOR: polarion_script::Allocator = polarion_script::Allocator;
+
 /// What every invocation needs besides the command.
 struct Globals {
     json: bool,
@@ -28,6 +34,16 @@ struct Globals {
 // not do inside this one. The command line is parsed first; `@FILE` arguments are read with
 // `std::fs`.
 fn main() -> ExitCode {
+    // A script worker (started by `polarion script` and the MCP tool, with a cleared environment)
+    // reads no option and no configuration: it is dispatched before clap.
+    let mut args = std::env::args_os().skip(1);
+    if args
+        .next()
+        .is_some_and(|a| a == polarion_script::WORKER_ARG)
+        && args.next().is_none()
+    {
+        return polarion_script::worker_main();
+    }
     let opts = Opts::parse();
     let config = opts.global.config();
     let globals = Globals {
@@ -44,6 +60,7 @@ fn main() -> ExitCode {
             }
             return polarion_mcp::run(config, args.http, args.config);
         }
+        Top::Script(args) => return script::run(&globals, &config, args),
         Top::Run(cli) => AnyCommand::from(cli),
     };
     tokio::runtime::Builder::new_current_thread()

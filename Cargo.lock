@@ -2795,6 +2795,7 @@ dependencies = [
  "polarion",
  "polarion-commands",
  "polarion-mcp",
+ "polarion-script",
  "reqwest",
  "serde_json",
  "tokio",
