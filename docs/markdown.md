@@ -354,7 +354,9 @@ flowchart TD
   file does not load on a system with none of them (`check_killer`), so the group kill never falls back unnoticed.
   On Windows the tree is killed with `taskkill /T /F /PID` (by parent ids, so only while the renderer runs), and
   the program gets `CREATE_NO_WINDOW` so no console opens under a GUI host; `Child::kill` is the fallback. Both
-  without unsafe code and without further dependencies. A process that left the group (or a Windows grandchild of
+  without unsafe code and without further dependencies. The environment and the process tree are
+  [`polarion-commands/src/process.rs`](../crates/polarion-commands/src/process.rs), which the script workers use
+  too ([Scripting](scripting.md)). A process that left the group (or a Windows grandchild of
   a renderer that already ended) may keep a pipe open: the reader threads get at most `GRACE` (500 ms), then they
   are left behind and the render is a `Timeout`.
 - **Concurrency:** `Slots` (a `Mutex` and a `Condvar`), `concurrency` renders at the same time in the process, all
