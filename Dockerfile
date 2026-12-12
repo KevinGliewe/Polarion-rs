@@ -63,6 +63,8 @@ RUN apt-get update \
 # Only built after the tests passed.
 COPY --from=test /tests-passed /usr/share/polarion/tests-passed
 COPY --chmod=755 docker/entrypoint.sh /usr/local/bin/polarion-entrypoint
+# License texts the binary must carry (the scripting engine's CPython modules and minicbor).
+COPY THIRD-PARTY-NOTICES.md /usr/share/doc/polarion/THIRD-PARTY-NOTICES.md
 USER polarion
 
 FROM runtime AS cli

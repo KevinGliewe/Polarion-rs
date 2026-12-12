@@ -7,7 +7,7 @@
 # built-in polarion-mcp profile starts (its config file is read and checked; the server then waits
 # for an MCP client on stdin, which is closed here), the CLI's profiles exist, `read-only` removes
 # the write scope in both images, in the polarion-mcp image it refuses write options, and both can
-# kill a process group as the diagram renderers' runner does.
+# kill a process group as the diagram renderers' runner does; both carry the third-party notices.
 set -eu
 cli="$1"
 mcp="$2"
@@ -15,6 +15,11 @@ mcp="$2"
 docker run --rm "$cli" --version
 docker run --rm "$mcp" --version
 docker run --rm "$cli" mcp --help >/dev/null
+
+for image in "$cli" "$mcp"; do
+    docker run --rm --entrypoint test "$image" -s /usr/share/doc/polarion/THIRD-PARTY-NOTICES.md
+done
+echo "third-party notices: ok"
 
 if docker run --rm -e POLARION_PROFILE=unknown "$mcp" --version 2>/dev/null; then
     echo "an unknown profile was accepted" >&2

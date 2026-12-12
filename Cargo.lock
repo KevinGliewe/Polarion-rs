@@ -2218,6 +2218,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "polarion-script"
+version = "0.5.0"
+
+[[package]]
 name = "polarion-soap"
 version = "0.5.0"
 dependencies = [

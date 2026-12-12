@@ -29,6 +29,12 @@ allow = [
     "Unicode-3.0",
     "Unicode-DFS-2016",
     "CDLA-Permissive-2.0",
+    # The scripting engine (polarion-script): monty vendors CPython modules (Python-2.0.1), minicbor and
+    # minicbor-serde are BlueOak-1.0.0, ar_archive_writer (build-time) is Apache-2.0 WITH LLVM-exception.
+    # Their texts ship in THIRD-PARTY-NOTICES.md.
+    "Python-2.0.1",
+    "BlueOak-1.0.0",
+    "Apache-2.0 WITH LLVM-exception",
 ]
 
 [licenses.private]
