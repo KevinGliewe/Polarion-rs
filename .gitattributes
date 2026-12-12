@@ -1,2 +1,6 @@
 # Shell scripts run in Linux containers.
 *.sh text eol=lf
+# Byte-exact test fixtures (tool output, grammars): never converted, also where git checks out
+# with core.autocrlf=true (the Windows runners).
+crates/polarion-markdown/tests/fixtures/diagrams/** -text
+crates/polarion-markdown/tests/fixtures/syntaxes/** -text
