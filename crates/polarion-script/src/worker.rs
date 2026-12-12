@@ -31,9 +31,10 @@ use crate::stubs::{globals_stub, module_stubs};
 /// The argument that makes the `polarion` binary a worker: `polarion script-worker`.
 pub const WORKER_ARG: &str = "script-worker";
 
-/// The stack of the thread the interpreter runs on: deep nesting in Monty's native code (repr,
-/// comparisons) needs more than a main thread's 1 MiB on Windows.
-const STACK: usize = 16 << 20;
+/// The stack of the thread the interpreter runs on. Monty recurses on the native stack up to its
+/// recursion limit (1000) in repr, comparisons and the export of the result; a debug build needs
+/// more than 2 MiB for that, and a main thread on Windows has 1 MiB. Only what is used is committed.
+const STACK: usize = 64 << 20;
 /// The functions every script has.
 const CALL: &str = "call";
 const TRY_CALL: &str = "try_call";
@@ -189,7 +190,9 @@ impl<'io, R: Read, W: Write> Run<'io, R, W> {
             CompileOptions::default(),
         ) {
             Ok(runner) => runner.with_os_policy(OsPolicy {
-                sleep: SleepMode::System(SleepMode::DEFAULT_MAX),
+                // Monty shortens every sleep to this cap; above the budget, a sleep longer than
+                // what is left still reaches the budget check and stops the run.
+                sleep: SleepMode::System(self.max_sleep + Duration::from_secs(1)),
                 ..OsPolicy::default()
             }),
             Err(e) => return Ok(invalid(e.to_string())),

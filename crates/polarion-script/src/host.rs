@@ -358,10 +358,7 @@ impl Parent<'_> {
         }
         // The worker offers only these commands, but what it sends is not trusted.
         let entry = polarion_commands::find(&command).filter(|e| {
-            !EXCLUDED_AREAS.contains(&e.area)
-                && self
-                    .commands
-                    .is_none_or(|c| c.iter().any(|n| *n == command))
+            !EXCLUDED_AREAS.contains(&e.area) && self.commands.is_none_or(|c| c.contains(&command))
         });
         let Some(entry) = entry else {
             let outcome = CallOutcome::Err {

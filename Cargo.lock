@@ -2798,6 +2798,7 @@ dependencies = [
  "polarion-script",
  "reqwest",
  "serde_json",
+ "tempfile",
  "tokio",
  "wiremock",
 ]
