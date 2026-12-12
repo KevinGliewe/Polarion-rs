@@ -2294,6 +2294,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "monty-alloc"
+version = "1.7.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "8bdb8b3c73b4eb9527fb5f21a6c58b9e6725f7aeac4581c008760f0872fa561d"
+dependencies = [
+ "monty-types",
+]
+
+[[package]]
 name = "monty-macros"
 version = "1.7.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2859,6 +2868,7 @@ dependencies = [
  "base64 0.23.1",
  "clap",
  "monty",
+ "monty-alloc",
  "monty-type-checking",
  "monty-types",
  "polarion-commands",

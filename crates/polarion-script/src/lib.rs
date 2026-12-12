@@ -20,7 +20,16 @@ mod stubs;
 mod worker;
 
 pub use api::{Api, Function, Module, Param};
-pub use host::{CallRecord, Host, ScriptError, ScriptOutcome, run_script};
+pub use host::{CallRecord, Host, Script, ScriptError, ScriptOutcome, run_script};
 pub use limits::Limits;
 pub use stubs::stubs;
 pub use worker::{WORKER_ARG, worker_main};
+
+/// The global allocator a binary that runs [`worker_main`] must install: it counts the bytes the
+/// worker allocates, which the memory limit needs.
+///
+/// ```ignore
+/// #[global_allocator]
+/// static ALLOCATOR: polarion_script::Allocator = polarion_script::Allocator;
+/// ```
+pub use monty_alloc::LimitedAllocator as Allocator;
