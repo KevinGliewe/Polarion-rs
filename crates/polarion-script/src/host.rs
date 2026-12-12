@@ -160,7 +160,7 @@ pub async fn run_script(
 
 struct Parent<'a> {
     limits: &'a Limits,
-    /// The commands the script may call; `None`: all but [`EXCLUDED_AREAS`]'.
+    /// The commands the script may call; `None`: all but the excluded areas'.
     commands: Option<&'a [String]>,
     calls: Vec<CallRecord>,
     writes: u32,
