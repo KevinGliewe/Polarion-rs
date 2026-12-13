@@ -3482,6 +3482,45 @@ async fn scripts_are_offered_only_when_opted_in() {
     }
 }
 
+#[tokio::test(flavor = "multi_thread")]
+async fn the_scripts_guide_lists_the_functions_of_the_tools() {
+    let dir = tempfile::tempdir().unwrap();
+    let config = dir.path().join("mcp.toml");
+    std::fs::write(
+        &config,
+        "disable = [\"items.count\"]\n[scripts]\nenabled = true\n",
+    )
+    .unwrap();
+    let r = session(
+        None,
+        &[("POLARION_MCP_CONFIG", config.to_str().unwrap())],
+        &[
+            call("polarion_guide", json!({"area": "scripts"})),
+            json!({"method": "resources/list"}),
+            json!({"method": "resources/read", "params": {"uri": "polarion://guide/scripts"}}),
+        ],
+    )
+    .await;
+    let (guide, error) = tool_text(&r[1]);
+    assert!(!error, "{guide}");
+    let resource = r[3]["result"]["contents"][0]["text"].as_str().unwrap();
+    for text in [guide.as_str(), resource] {
+        let list = &text[text.find("## Functions on this server").expect(text)..];
+        assert!(list.contains("- `items.get(item: str, *"), "{list}");
+        assert!(list.contains("- `items.query("), "{list}");
+        // Disabled: no tool, so no function; read-only: the writes have no tools.
+        assert!(!list.contains("items.count("), "{list}");
+        assert!(!list.contains("(write)"), "{list}");
+        assert!(!list.contains("`session."), "{list}");
+    }
+    let listed = r[2]["result"]["resources"].as_array().unwrap();
+    let scripts = listed
+        .iter()
+        .find(|r| r["uri"] == "polarion://guide/scripts")
+        .unwrap();
+    assert_eq!(scripts["size"], json!(resource.len()));
+}
+
 /// The text of a script result's report (its second block for an error).
 fn report(response: &Value) -> Value {
     let content = response["result"]["content"].as_array().unwrap();

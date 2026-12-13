@@ -76,7 +76,7 @@ The repository is English only: code, comments, docs and commit messages.
   `api.rs`/`stubs.rs` derive the modules and `.pyi` stubs from the catalog (positional parameters from the clap
   tree); `mapping.rs` converts JSON iteratively with a depth cap. The CLI reaches every command but `session`'s,
   local files only in `--files DIR`; the MCP tool `polarion_script` is opt-in (`[scripts]`, `POLARION_MCP_SCRIPTS`),
-  stdio only, needs the `scripts` guide and reaches only `Selection::tools`, each call through `invoke` (`admit`,
+  stdio only, needs the `scripts` guide (which ends with `function_list`: the functions of this server) and reaches only `Selection::tools`, each call through `invoke` (`admit`,
   `files::prepare`, `run`). Tests: `polarion-cli/tests/script.rs` (the built binary as the worker), `mcp.rs`.
 - `polarion-cli` and `polarion-mcp` contain no Polarion logic: the clap tree (`cli.rs`) and the MCP tools
   (`server.rs`) are generated from the catalog. `polarion mcp` and `polarion script` (`script.rs`) are the

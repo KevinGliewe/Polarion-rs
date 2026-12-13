@@ -36,7 +36,7 @@ helpers) and Monty's crates, which it pins exactly (`=1.7.0`; `salsa` is pinned 
 |---|---|
 | [`protocol.rs`](../crates/polarion-script/src/protocol.rs) | The frames: a big-endian `u32` length and JSON, at most `MAX_FRAME` (32 MiB). `ToWorker::{Start, Reply}`, `FromWorker::{Call, Print, Done}`; `End::{Complete, Invalid, Failed, Limit}` |
 | [`api.rs`](../crates/polarion-script/src/api.rs) | The catalog as Python modules: one per area (`session` excluded, `EXCLUDED_AREAS`), one function per command (`items.back-links` → `items.back_links`), parameters from the argument schema; `Function::arguments` turns a call's arguments into the command's JSON |
-| [`stubs.rs`](../crates/polarion-script/src/stubs.rs) | The `.pyi` stubs of those modules and of the globals (`call`, `try_call`, the inputs); `polarion script --stubs` prints them |
+| [`stubs.rs`](../crates/polarion-script/src/stubs.rs) | The `.pyi` stubs of those modules and of the globals (`call`, `try_call`, the inputs); `polarion script --stubs` prints them. `function_list`: the same signatures as a Markdown list, the end of the MCP `scripts` guide |
 | [`mapping.rs`](../crates/polarion-script/src/mapping.rs) | JSON to `MontyObject` and back, iterative, at most `MAX_DEPTH` (120) levels, below serde_json's limit with the frames' wrapping; refuses cycles, NaN and infinities, integers outside `i64`/`u64`, keys that are not strings, and shared sub-objects that would expand past a budget. Bytes become `{size, base64}`, dates ISO text |
 | [`worker.rs`](../crates/polarion-script/src/worker.rs) | `worker_main`: the worker process |
 | [`host.rs`](../crates/polarion-script/src/host.rs) | `run_script`, the `Host` trait the front ends implement, `ScriptOutcome` and `ScriptError` |
@@ -148,7 +148,10 @@ uncaught command error the command's code (3 for `notFound`). Ctrl-C cancels the
   (over HTTP all clients share one Polarion session), and with a worker program (`polarion_mcp::run`'s
   `script_worker`).
 - Its guide `scripts` ([`guides/scripts.md`](../crates/polarion-mcp/guides/scripts.md)) must be read first unless
-  `require_guides` is `none`; the guide and its resource exist only where the tool is offered.
+  `require_guides` is `none`; the guide and its resource exist only where the tool is offered. Both end with
+  "Functions on this server": `function_list` over the `Api` of the commands scripts reach here, one line per
+  function (the signature the stubs type, `(write)`, the first line of its description), so an agent knows what
+  it can call without the full stubs.
 - Scripts reach the commands of the tools selection (`Selection::tools`: the commands with a tool of their own),
   not the `session` area. `ScriptHost::call` refuses a disabled command (`command()`) and one outside that list,
   then runs the rest as `polarion_call` does (`invoke`: `admit`, with the area's guide gate, `files::prepare`, `run`);

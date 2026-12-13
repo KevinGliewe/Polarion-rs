@@ -14,6 +14,9 @@ commands that have tools of their own on this server (the dedicated tools, under
 
 ## Calling commands
 
+The functions a script can call on this server, with their parameters, are listed at the end of this guide
+("Functions on this server").
+
 - Modules, one per area: `from polarion import items`, then `items.get("P-1")`,
   `items.query(query="type:task", limit=10)`. Function names are the command names with `_` for `-`
   (`items.back_links`); the first arguments of the command line are positional, the rest keywords with
