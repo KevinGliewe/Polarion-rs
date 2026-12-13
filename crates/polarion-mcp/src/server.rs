@@ -305,9 +305,9 @@ fn script_tool(limits: &Limits, guide: bool) -> Registered {
         .wall_clock
         .map_or(String::new(), |d| format!(", {} s in all", d.as_secs()));
     let guide = if guide {
-        " Read polarion_guide {\"area\": \"scripts\"} first."
+        " Read polarion_guide {\"area\": \"scripts\"} first: it lists the functions."
     } else {
-        ""
+        " The resource polarion://guide/scripts lists the functions."
     };
     tool(
         SCRIPT_TOOL.into(),
@@ -345,6 +345,8 @@ struct Scripts {
     /// The commands scripts may call: those with a tool of their own, not disabled, not of the
     /// `session` area.
     commands: Vec<String>,
+    /// [`Self::commands`] as functions (Markdown), the end of the scripts guide.
+    functions: String,
     slots: Semaphore,
 }
 
@@ -422,16 +424,22 @@ impl PolarionMcp {
         // over stdio only.
         let scripts = script_worker
             .filter(|_| selection.scripts && transport == Transport::Stdio)
-            .map(|worker| Scripts {
-                worker,
-                limits: selection.script_limits.clone(),
-                commands: selection
+            .map(|worker| {
+                let commands: Vec<String> = selection
                     .tools
                     .iter()
                     .filter(|c| c.area != "session")
                     .map(|c| c.full_name())
-                    .collect(),
-                slots: Semaphore::new(SCRIPT_SLOTS),
+                    .collect();
+                let functions =
+                    polarion_script::function_list(&polarion_script::Api::new(Some(&commands)));
+                Scripts {
+                    worker,
+                    limits: selection.script_limits.clone(),
+                    commands,
+                    functions,
+                    slots: Semaphore::new(SCRIPT_SLOTS),
+                }
             });
         let guides: Vec<Guide> = Guide::ALL
             .into_iter()
@@ -642,9 +650,9 @@ impl PolarionMcp {
                 "`{SCRIPT_TOOL}` runs a Python script that calls the commands of the tools here \
                  (many reads and writes in one call){}. ",
                 if self.0.selection.lists("polarion_guide") {
-                    "; read `polarion_guide(scripts)` first"
+                    "; read `polarion_guide(scripts)` first, it lists the functions"
                 } else {
-                    ""
+                    "; the resource `polarion://guide/scripts` lists the functions"
                 }
             ),
             None => String::new(),
@@ -981,7 +989,19 @@ impl PolarionMcp {
         self.0.read.mark(guide);
         let project = project.or(self.0.config.project.as_deref());
         let section = guides::project_section(self.0.polarion.as_ref(), project, guide).await;
-        Ok(format!("{}{section}", guide.text().trim_end()))
+        Ok(format!("{}{section}", self.guide_text(guide).trim_end()))
+    }
+
+    /// A guide's static text; the scripts guide ends with the functions scripts can call here.
+    fn guide_text(&self, guide: Guide) -> Cow<'static, str> {
+        match (&self.0.scripts, guide) {
+            (Some(scripts), Guide::Scripts) => Cow::Owned(format!(
+                "{}\n\n{}",
+                guide.text().trim_end(),
+                scripts.functions
+            )),
+            _ => Cow::Borrowed(guide.text()),
+        }
     }
 
     /// `polarion_script`: run the script in a worker, its calls through [`ScriptHost`]; ends
@@ -1138,7 +1158,7 @@ impl ServerHandler for PolarionMcp {
                         .with_title(format!("Polarion guide: {}", g.name()))
                         .with_description(g.about())
                         .with_mime_type(MARKDOWN_TYPE)
-                        .with_size(g.text().len() as u64)
+                        .with_size(self.guide_text(g).len() as u64)
                 })
                 .collect(),
         ))
@@ -1158,7 +1178,8 @@ impl ServerHandler for PolarionMcp {
                 McpError::resource_not_found(format!("unknown resource `{}`", request.uri), None)
             })?;
         Ok(ReadResourceResult::new(vec![
-            ResourceContents::text(guide.text(), guide.uri()).with_mime_type(MARKDOWN_TYPE),
+            ResourceContents::text(self.guide_text(guide), guide.uri())
+                .with_mime_type(MARKDOWN_TYPE),
         ])
         .into())
     }

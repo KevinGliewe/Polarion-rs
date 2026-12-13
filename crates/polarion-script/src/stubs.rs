@@ -109,29 +109,9 @@ fn module_source(module: &Module) -> String {
     text
 }
 
-/// One `def`: the positional parameters, then `*` and the keyword-only ones.
+/// One `def`: its signature, then its docstring.
 fn function_source(text: &mut String, function: &Function, shadowed: &[&str]) {
-    let mut params = Vec::new();
-    let mut star = false;
-    for param in &function.params {
-        if !param.positional && !star {
-            params.push("*".to_owned());
-            star = true;
-        }
-        let ty = qualify(&param.py_type, shadowed);
-        params.push(if param.required {
-            format!("{}: {ty}", param.name)
-        } else {
-            format!("{}: {ty} = None", param.name)
-        });
-    }
-    let _ = writeln!(
-        text,
-        "def {}({}) -> {}:",
-        function.name,
-        params.join(", "),
-        qualify(&function.returns, shadowed)
-    );
+    let _ = writeln!(text, "def {}:", signature(function, shadowed));
     let mut doc = function.doc.trim().to_owned();
     let documented: Vec<_> = function
         .params
@@ -151,6 +131,61 @@ fn function_source(text: &mut String, function: &Function, shadowed: &[&str]) {
     }
     let _ = write!(doc, "\n\nCommand: `{}`", function.command);
     let _ = writeln!(text, "{}\n    ...", docstring(&doc, "    "));
+}
+
+/// `name(params) -> returns`: the positional parameters, then `*` and the keyword-only ones.
+fn signature(function: &Function, shadowed: &[&str]) -> String {
+    let mut params = Vec::new();
+    let mut star = false;
+    for param in &function.params {
+        if !param.positional && !star {
+            params.push("*".to_owned());
+            star = true;
+        }
+        let ty = qualify(&param.py_type, shadowed);
+        params.push(if param.required {
+            format!("{}: {ty}", param.name)
+        } else {
+            format!("{}: {ty} = None", param.name)
+        });
+    }
+    format!(
+        "{}({}) -> {}",
+        function.name,
+        params.join(", "),
+        qualify(&function.returns, shadowed)
+    )
+}
+
+/// The functions of `api` as Markdown, for an agent's guide: per module, one line per function
+/// with its signature, `(write)` for a write, and the first line of its description.
+pub fn function_list(api: &Api) -> String {
+    let mut text = String::from("## Functions on this server\n\n");
+    if api.modules.is_empty() {
+        text.push_str("No command can be called from a script on this server.\n");
+        return text;
+    }
+    text.push_str(
+        "Every function a script can call here, by module (`from polarion import <module>`); \
+         the parameters before `*` are positional, `= None` marks an optional one. \
+         `call(\"<area>.<command>\", {...})` takes the same commands by their catalog names.\n",
+    );
+    for module in &api.modules {
+        let _ = write!(text, "\n### `{}`\n\n", module.name);
+        for function in &module.functions {
+            let summary = function.doc.lines().next().unwrap_or_default().trim();
+            let summary = summary.strip_suffix('.').unwrap_or(summary);
+            let _ = write!(text, "- `{}.{}`", module.name, signature(function, &[]));
+            if function.write {
+                text.push_str(" (write)");
+            }
+            if !summary.is_empty() {
+                let _ = write!(text, ": {summary}");
+            }
+            text.push('\n');
+        }
+    }
+    text
 }
 
 /// A `"""` docstring, its lines indented by `indent`.
@@ -248,6 +283,39 @@ mod tests {
             )
             .expect("the type checker runs")
             .map(|diagnostics| diagnostics.to_string())
+    }
+
+    #[test]
+    fn the_function_list_has_every_function_once_as_the_stubs_type_it() {
+        let commands: Vec<String> = ["items.get", "items.update", "projects.list", "wiki.get"]
+            .map(String::from)
+            .to_vec();
+        let api = Api::new(Some(&commands));
+        let list = function_list(&api);
+        let stubs = stubs(&api);
+        let lines: Vec<&str> = list.lines().filter(|l| l.starts_with("- `")).collect();
+        assert_eq!(lines.len(), commands.len(), "{list}");
+        for module in &api.modules {
+            assert!(list.contains(&format!("### `{}`", module.name)), "{list}");
+            for function in &module.functions {
+                let signature = signature(function, &[]);
+                let entry = format!("- `{}.{signature}`", module.name);
+                let found: Vec<_> = lines.iter().filter(|l| l.starts_with(&entry)).collect();
+                assert_eq!(found.len(), 1, "{entry} in {list}");
+                assert_eq!(found[0].contains("(write)"), function.write, "{}", found[0]);
+                // The stubs type the same signature (`projects.list` shadows `list` there).
+                let shadowed: Vec<&str> = TYPE_NAMES
+                    .iter()
+                    .copied()
+                    .filter(|n| module.functions.iter().any(|f| f.name == *n))
+                    .collect();
+                let def = format!("def {}:", super::signature(function, &shadowed));
+                assert!(stubs.contains(&def), "{def}");
+            }
+        }
+        assert!(list.contains("- `items.update(item: str, *"), "{list}");
+        assert!(!list.contains("items.query("), "{list}");
+        assert!(function_list(&Api::new(Some(&[]))).contains("No command can be called"));
     }
 
     #[test]

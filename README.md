@@ -632,7 +632,9 @@ type_check = true
 - **What scripts can call:** the commands that have a tool of their own on the server (the `tools` selection),
   not the `session` area, not disabled commands. Writes go through the write settings and the guide gate as for the
   tools.
-- **Guide:** the agent must read `polarion_guide` `scripts` first (unless `require_guides = "none"`).
+- **Guide:** the agent must read `polarion_guide` `scripts` first (unless `require_guides = "none"`). It ends with
+  the functions scripts can call on this server, with their parameters (also in the resource
+  `polarion://guide/scripts`).
 - **Arguments:** `source`, and `inputs` (globals for the script).
 - **Result:** `{"result", "printed", "calls", "writes"}`; an error is a tool error with the code
   (`scriptInvalid`, `scriptFailed`, `scriptLimit`, `scriptCancelled`, `scriptCrashed`), its message, and the same

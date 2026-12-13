@@ -22,7 +22,7 @@ mod worker;
 pub use api::{Api, Function, Module, Param};
 pub use host::{CallRecord, Host, Script, ScriptError, ScriptOutcome, run_script};
 pub use limits::Limits;
-pub use stubs::stubs;
+pub use stubs::{function_list, stubs};
 pub use worker::{WORKER_ARG, worker_main};
 
 /// The global allocator a binary that runs [`worker_main`] must install: it counts the bytes the
