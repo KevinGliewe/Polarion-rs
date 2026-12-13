@@ -2770,7 +2770,7 @@ checksum = "f6b464fbc74e149a392436b17d523f769e057cb6877f6a5c4618bc6f11800548"
 
 [[package]]
 name = "polarion"
-version = "0.5.0"
+version = "0.5.1"
 dependencies = [
  "base64 0.23.1",
  "polarion-markdown",
@@ -2787,7 +2787,7 @@ dependencies = [
 
 [[package]]
 name = "polarion-cli"
-version = "0.5.0"
+version = "0.5.1"
 dependencies = [
  "base64 0.23.1",
  "clap",
@@ -2805,7 +2805,7 @@ dependencies = [
 
 [[package]]
 name = "polarion-commands"
-version = "0.5.0"
+version = "0.5.1"
 dependencies = [
  "base64 0.23.1",
  "clap",
@@ -2824,7 +2824,7 @@ dependencies = [
 
 [[package]]
 name = "polarion-commands-derive"
-version = "0.5.0"
+version = "0.5.1"
 dependencies = [
  "heck",
  "proc-macro2",
@@ -2834,7 +2834,7 @@ dependencies = [
 
 [[package]]
 name = "polarion-markdown"
-version = "0.5.0"
+version = "0.5.1"
 dependencies = [
  "base64 0.23.1",
  "comrak",
@@ -2848,7 +2848,7 @@ dependencies = [
 
 [[package]]
 name = "polarion-mcp"
-version = "0.5.0"
+version = "0.5.1"
 dependencies = [
  "axum",
  "base64 0.23.1",
@@ -2866,7 +2866,7 @@ dependencies = [
 
 [[package]]
 name = "polarion-script"
-version = "0.5.0"
+version = "0.5.1"
 dependencies = [
  "base64 0.23.1",
  "clap",
@@ -2885,7 +2885,7 @@ dependencies = [
 
 [[package]]
 name = "polarion-soap"
-version = "0.5.0"
+version = "0.5.1"
 dependencies = [
  "base64 0.23.1",
  "reqwest",
