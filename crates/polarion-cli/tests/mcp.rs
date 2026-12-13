@@ -3512,7 +3512,10 @@ async fn the_scripts_guide_lists_the_functions_of_the_tools() {
         assert!(!list.contains("items.count("), "{list}");
         assert!(!list.contains("(write)"), "{list}");
         assert!(!list.contains("`session."), "{list}");
+        // The end of the guide: in the tool's text after the project section too.
+        assert!(!list.contains("## Project"), "{list}");
     }
+    assert!(guide.contains("## Project"), "{guide}");
     let listed = r[2]["result"]["resources"].as_array().unwrap();
     let scripts = listed
         .iter()

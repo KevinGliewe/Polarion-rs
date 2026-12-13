@@ -244,14 +244,14 @@ flowchart TD
     call["polarion_guide(area, project?)"] --> parse{"Guide::parse(area)"}
     parse -- "unknown area or argument" --> bad(["tool error (invalid)"])
     parse --> mark["Read::mark(guide)<br/>an AtomicU8 bit per guide, per process"]
-    mark --> text["guide_text(guide): Guide::text()<br/>the embedded Markdown; for scripts<br/>+ Scripts::functions"]
+    mark --> text["Guide::text()<br/>the embedded Markdown"]
     mark --> sect["project_section(polarion, project, guide)<br/>project: the argument, else POLARION_PROJECT"]
     sect -- "no project" --> noproj["a note: pass project"]
     sect --> types["schema().field_options(project, type)"]
     types -- "fails" --> note["one note line, no error"]
     types --> rest["field_options(status); for queries and work-items<br/>enum_options(workitem-link-role); for work-items<br/>custom_field_keys per type (at most 12 types)"]
     rest -- "a read fails" --> line["that line: could not be read (...)"]
-    text & noproj & note & rest --> out(["text: guide + ## Project section"])
+    text & noproj & note & rest --> out(["text: guide + ## Project section<br/>+ functions(guide): for scripts, Scripts::functions"])
     res["resources/list, resources/read<br/>polarion://guide/AREA, text/markdown"] --> static(["guide_text(guide) only"])
 ```
 
@@ -261,8 +261,8 @@ flowchart TD
 - **Resources:** the server announces the resources capability; `resources/list` names the seven guides (eight where `polarion_script` is offered: `scripts`)
   (`polarion://guide/<area>`, `text/markdown`, with their size) and `resources/read` returns the static text,
   without the project section. The `scripts` guide ends with the functions scripts can call on this server
-  (`Scripts::functions`, built once by `polarion_script::function_list` from the tools selection), in the tool's
-  text and the resource alike. Reading a resource does not count as reading the guide for the gate.
+  (`Scripts::functions`, built once by `polarion_script::function_list` from the tools selection): in the tool's
+  text after the project section, in the resource (`guide_text`) after the static text. Reading a resource does not count as reading the guide for the gate.
 - **The gate:** `require_guides` (config file) or `POLARION_MCP_REQUIRE_GUIDES` (wins over the file) is
   `RequireGuides::Write` (default), `All` or `None`. `admit()` (in `execute`, so for curated tools, generic tools and
   `polarion_call` alike, by the command called) refuses a command whose guide was not read yet:

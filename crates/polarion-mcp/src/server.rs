@@ -989,18 +989,30 @@ impl PolarionMcp {
         self.0.read.mark(guide);
         let project = project.or(self.0.config.project.as_deref());
         let section = guides::project_section(self.0.polarion.as_ref(), project, guide).await;
-        Ok(format!("{}{section}", self.guide_text(guide).trim_end()))
+        // The scripts guide ends with the functions, after the project section too.
+        Ok(match self.functions(guide) {
+            Some(functions) => format!(
+                "{}{}\n\n{functions}",
+                guide.text().trim_end(),
+                section.trim_end()
+            ),
+            None => format!("{}{section}", guide.text().trim_end()),
+        })
     }
 
-    /// A guide's static text; the scripts guide ends with the functions scripts can call here.
-    fn guide_text(&self, guide: Guide) -> Cow<'static, str> {
+    /// The functions scripts can call here (Markdown), for the scripts guide where it is offered.
+    fn functions(&self, guide: Guide) -> Option<&str> {
         match (&self.0.scripts, guide) {
-            (Some(scripts), Guide::Scripts) => Cow::Owned(format!(
-                "{}\n\n{}",
-                guide.text().trim_end(),
-                scripts.functions
-            )),
-            _ => Cow::Borrowed(guide.text()),
+            (Some(scripts), Guide::Scripts) => Some(&scripts.functions),
+            _ => None,
+        }
+    }
+
+    /// A guide's static text (a resource); the scripts guide ends with [`Self::functions`].
+    fn guide_text(&self, guide: Guide) -> Cow<'static, str> {
+        match self.functions(guide) {
+            Some(functions) => Cow::Owned(format!("{}\n\n{functions}", guide.text().trim_end())),
+            None => Cow::Borrowed(guide.text()),
         }
     }
 

@@ -158,7 +158,7 @@ fn signature(function: &Function, shadowed: &[&str]) -> String {
 }
 
 /// The functions of `api` as Markdown, for an agent's guide: per module, one line per function
-/// with its signature, `(write)` for a write, and the first line of its description.
+/// with its signature, `(write)` for a write, and its summary.
 pub fn function_list(api: &Api) -> String {
     let mut text = String::from("## Functions on this server\n\n");
     if api.modules.is_empty() {
@@ -173,7 +173,7 @@ pub fn function_list(api: &Api) -> String {
     for module in &api.modules {
         let _ = write!(text, "\n### `{}`\n\n", module.name);
         for function in &module.functions {
-            let summary = function.doc.lines().next().unwrap_or_default().trim();
+            let summary = function.summary.trim();
             let summary = summary.strip_suffix('.').unwrap_or(summary);
             let _ = write!(text, "- `{}.{}`", module.name, signature(function, &[]));
             if function.write {
@@ -303,6 +303,7 @@ mod tests {
                 let found: Vec<_> = lines.iter().filter(|l| l.starts_with(&entry)).collect();
                 assert_eq!(found.len(), 1, "{entry} in {list}");
                 assert_eq!(found[0].contains("(write)"), function.write, "{}", found[0]);
+                assert!(!found[0].contains("Modifies data"), "{}", found[0]);
                 // The stubs type the same signature (`projects.list` shadows `list` there).
                 let shadowed: Vec<&str> = TYPE_NAMES
                     .iter()
