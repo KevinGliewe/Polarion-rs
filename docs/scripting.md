@@ -150,7 +150,7 @@ uncaught command error the command's code (3 for `notFound`). Ctrl-C cancels the
 - Its guide `scripts` ([`guides/scripts.md`](../crates/polarion-mcp/guides/scripts.md)) must be read first unless
   `require_guides` is `none`; the guide and its resource exist only where the tool is offered. Both end with
   "Functions on this server": `function_list` over the `Api` of the commands scripts reach here, one line per
-  function (the signature the stubs type, `(write)`, the first line of its description), so an agent knows what
+  function (the signature the stubs type, `(write)`, the command's summary), so an agent knows what
   it can call without the full stubs.
 - Scripts reach the commands of the tools selection (`Selection::tools`: the commands with a tool of their own),
   not the `session` area. `ScriptHost::call` refuses a disabled command (`command()`) and one outside that list,

@@ -49,6 +49,8 @@ pub struct Function {
     pub command: String,
     /// The command's description.
     pub doc: String,
+    /// The command's one-line summary (the description's first sentence, without the write note).
+    pub summary: String,
     /// Modifies data.
     pub write: bool,
     /// The positional parameters first, in their order, then the others in the schema's order.
@@ -260,6 +262,7 @@ fn function(entry: &Entry, command: String, positional: &[String]) -> Function {
         name: python_name(entry.name, true),
         command,
         doc: entry.description.to_owned(),
+        summary: entry.summary.to_owned(),
         write: entry.write,
         params: ordered,
         returns: render(parts(&output, &output, 0)),
